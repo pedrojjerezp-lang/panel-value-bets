@@ -1,0 +1,303 @@
+
+import os, json, sqlite3, time, datetime
+from zoneinfo import ZoneInfo
+from fastapi import FastAPI, Request, HTTPException
+from fastapi.responses import HTMLResponse
+import httpx
+
+app = FastAPI(title="Panel Value Bets")
+APP_PASSWORD = os.getenv("APP_PASSWORD", "")
+DB_PATH = os.getenv("DB_PATH", "data.db")
+KEYS = {
+    "apiFootball": os.getenv("API_FOOTBALL_KEY", ""),
+    "oddsApi": os.getenv("ODDS_API_KEY", ""),
+    "footballData": os.getenv("FOOTBALL_DATA_TOKEN", ""),
+    "oddsPapi": os.getenv("ODDSPAPI_KEY", ""),
+    "sportmonks": os.getenv("SPORTMONKS_TOKEN", ""),
+}
+# Topes locales prudentes para planes gratuitos.
+CAPS = {"apiFootball": 90, "oddsApi": 450, "footballData": 500, "oddsPapi": 220, "sportmonks": 500}
+MONTHLY = {"oddsApi", "oddsPapi"}
+LEAGUES = {
+    "soccer_spain_la_liga": "LaLiga",
+    "soccer_spain_segunda_division": "Segunda",
+    "soccer_epl": "Premier League",
+    "soccer_italy_serie_a": "Serie A",
+    "soccer_germany_bundesliga": "Bundesliga",
+    "soccer_france_ligue_one": "Ligue 1",
+    "soccer_uefa_champs_league": "Champions League",
+    "soccer_uefa_europa_league": "Europa League",
+}
+STANDINGS_CODES = {"PD", "PL", "SA", "BL1", "FL1", "CL", "DED", "PPL", "BSA", "ELC"}
+
+def db():
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, payload TEXT, updated REAL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS usage (provider TEXT, period TEXT, count INTEGER, PRIMARY KEY(provider, period))")
+    return conn
+
+def period_for(provider):
+    now = datetime.datetime.now(ZoneInfo("Europe/Madrid"))
+    return now.strftime("%Y-%m") if provider in MONTHLY else now.strftime("%Y-%m-%d")
+
+def usage_count(provider):
+    conn = db()
+    row = conn.execute("SELECT count FROM usage WHERE provider=? AND period=?", (provider, period_for(provider))).fetchone()
+    conn.close()
+    return row[0] if row else 0
+
+def add_usage(provider, cost):
+    if cost <= 0:
+        return
+    conn = db()
+    conn.execute("INSERT INTO usage(provider, period, count) VALUES(?,?,?) ON CONFLICT(provider, period) DO UPDATE SET count=count+excluded.count", (provider, period_for(provider), cost))
+    conn.commit(); conn.close()
+
+def cache_get(key, ttl):
+    conn = db()
+    row = conn.execute("SELECT payload, updated FROM cache WHERE k=?", (key,)).fetchone()
+    conn.close()
+    if not row:
+        return None
+    age = time.time() - row[1]
+    if age > ttl:
+        return None
+    return {"source": "cache", "age_seconds": int(age), "data": json.loads(row[0])}
+
+def cache_set(key, payload):
+    conn = db()
+    conn.execute("INSERT INTO cache(k, payload, updated) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET payload=excluded.payload, updated=excluded.updated", (key, json.dumps(payload), time.time()))
+    conn.commit(); conn.close()
+
+def require_auth(request):
+    if APP_PASSWORD and request.headers.get("x-app-password", "") != APP_PASSWORD:
+        raise HTTPException(status_code=401, detail="Contraseña de la app incorrecta")
+
+async def fetch_json(provider, url, headers=None, params=None, cost=1):
+    if not KEYS.get(provider):
+        raise HTTPException(status_code=400, detail="Falta la clave de " + provider + " en variables de entorno")
+    if cost > 0 and usage_count(provider) + cost > CAPS[provider]:
+        raise HTTPException(status_code=429, detail="Tope local de cuota gratuita alcanzado para " + provider)
+    add_usage(provider, cost)
+    try:
+        async with httpx.AsyncClient(timeout=25) as client:
+            r = await client.get(url, headers=headers or {}, params=params or {})
+    except Exception as e:
+        raise HTTPException(status_code=502, detail="No se pudo conectar con " + provider + ": " + type(e).__name__)
+    if r.status_code >= 400:
+        raise HTTPException(status_code=502, detail=provider + " respondió HTTP " + str(r.status_code) + ": " + r.text[:300])
+    return r.json()
+
+async def cached_fetch(cache_key, ttl, force, provider, url, headers=None, params=None, cost=1):
+    if not force:
+        hit = cache_get(cache_key, ttl)
+        if hit:
+            return hit
+    data = await fetch_json(provider, url, headers, params, cost)
+    cache_set(cache_key, data)
+    return {"source": "api", "age_seconds": 0, "data": data}
+
+@app.get("/health")
+def health():
+    return {"ok": True}
+
+@app.get("/api/status")
+async def status(request: Request, test: int = 0):
+    require_auth(request)
+    out = {}
+    tests = {
+        "apiFootball": ("https://v3.football.api-sports.io/status", {"x-apisports-key": KEYS["apiFootball"]}, {}, 0),
+        "oddsApi": ("https://api.the-odds-api.com/v4/sports", {}, {"apiKey": KEYS["oddsApi"]}, 0),
+        "footballData": ("https://api.football-data.org/v4/competitions", {"X-Auth-Token": KEYS["footballData"]}, {}, 1),
+        "oddsPapi": ("https://api.oddspapi.io/v4/sports", {}, {"apiKey": KEYS["oddsPapi"]}, 1),
+        "sportmonks": ("https://api.sportmonks.com/v3/football/leagues", {}, {"api_token": KEYS["sportmonks"]}, 1),
+    }
+    for provider in KEYS:
+        item = {"configured": bool(KEYS[provider]), "usage": usage_count(provider), "cap": CAPS[provider], "period": period_for(provider)}
+        if test and KEYS[provider]:
+            url, headers, params, cost = tests[provider]
+            try:
+                await fetch_json(provider, url, headers, params, cost)
+                item["test"] = "ok"
+            except HTTPException as e:
+                item["test"] = e.detail
+        out[provider] = item
+    return out
+
+@app.get("/api/fixtures")
+async def fixtures(request: Request, date: str = "", force: int = 0):
+    require_auth(request)
+    if not date:
+        date = datetime.datetime.now(ZoneInfo("Europe/Madrid")).strftime("%Y-%m-%d")
+    return await cached_fetch("fixtures:" + date, 6 * 3600, force, "apiFootball",
+        "https://v3.football.api-sports.io/fixtures",
+        {"x-apisports-key": KEYS["apiFootball"]}, {"date": date, "timezone": "Europe/Madrid"})
+
+@app.get("/api/live")
+async def live(request: Request, force: int = 0):
+    require_auth(request)
+    return await cached_fetch("live", 300, force, "apiFootball",
+        "https://v3.football.api-sports.io/fixtures",
+        {"x-apisports-key": KEYS["apiFootball"]}, {"live": "all", "timezone": "Europe/Madrid"})
+
+@app.get("/api/predictions")
+async def predictions(request: Request, fixture: int, force: int = 0):
+    require_auth(request)
+    return await cached_fetch("predictions:" + str(fixture), 12 * 3600, force, "apiFootball",
+        "https://v3.football.api-sports.io/predictions",
+        {"x-apisports-key": KEYS["apiFootball"]}, {"fixture": fixture})
+
+@app.get("/api/odds")
+async def odds(request: Request, league: str = "soccer_spain_la_liga", force: int = 0):
+    require_auth(request)
+    if league not in LEAGUES:
+        raise HTTPException(status_code=400, detail="Liga no permitida")
+    return await cached_fetch("odds:" + league, 12 * 3600, force, "oddsApi",
+        "https://api.the-odds-api.com/v4/sports/" + league + "/odds",
+        {}, {"apiKey": KEYS["oddsApi"], "regions": "eu", "markets": "h2h,totals", "oddsFormat": "decimal"}, cost=2)
+
+@app.get("/api/standings")
+async def standings(request: Request, code: str = "PD", force: int = 0):
+    require_auth(request)
+    if code not in STANDINGS_CODES:
+        raise HTTPException(status_code=400, detail="Competición no permitida")
+    return await cached_fetch("standings:" + code, 12 * 3600, force, "footballData",
+        "https://api.football-data.org/v4/competitions/" + code + "/standings",
+        {"X-Auth-Token": KEYS["footballData"]}, {})
+
+@app.get("/api/oddspapi/tournaments")
+async def oddspapi_tournaments(request: Request, force: int = 0):
+    require_auth(request)
+    return await cached_fetch("oddspapi:tournaments", 24 * 3600, force, "oddsPapi",
+        "https://api.oddspapi.io/v4/tournaments", {}, {"apiKey": KEYS["oddsPapi"]})
+
+@app.get("/api/oddspapi/fixtures")
+async def oddspapi_fixtures(request: Request, tournamentId: str, force: int = 0):
+    require_auth(request)
+    return await cached_fetch("oddspapi:fixtures:" + tournamentId, 6 * 3600, force, "oddsPapi",
+        "https://api.oddspapi.io/v4/fixtures", {}, {"apiKey": KEYS["oddsPapi"], "tournamentId": tournamentId})
+
+@app.get("/api/oddspapi/odds")
+async def oddspapi_odds(request: Request, fixtureId: str, force: int = 0):
+    require_auth(request)
+    return await cached_fetch("oddspapi:odds:" + fixtureId, 3600, force, "oddsPapi",
+        "https://api.oddspapi.io/v4/odds", {}, {"apiKey": KEYS["oddsPapi"], "fixtureId": fixtureId})
+
+@app.get("/api/sportmonks/fixtures")
+async def sportmonks_fixtures(request: Request, date: str = "", force: int = 0):
+    require_auth(request)
+    if not date:
+        date = datetime.datetime.now(ZoneInfo("Europe/Madrid")).strftime("%Y-%m-%d")
+    return await cached_fetch("sportmonks:" + date, 6 * 3600, force, "sportmonks",
+        "https://api.sportmonks.com/v3/football/fixtures/date/" + date,
+        {}, {"api_token": KEYS["sportmonks"], "include": "participants;scores;state;league"})
+
+HTML = r"""
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Panel Value Bets</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#0b1220;color:#e8eefc;margin:0;padding:16px}
+h1{font-size:24px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.card{background:#131c30;border:1px solid #26365c;border-radius:14px;padding:14px;margin:12px 0}
+button,select,input{background:#1d2a47;color:#fff;border:1px solid #38507f;border-radius:9px;padding:9px;margin:4px}
+button{cursor:pointer;background:#2563eb;border:0}.ok{color:#4ade80}.bad{color:#f87171}.muted{color:#9fb0d0}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:7px;border-bottom:1px solid #26365c;text-align:left}
+</style></head><body>
+<h1>Panel Value Bets</h1>
+<p class="muted">Backend externo con caché y control de cuota para planes gratuitos.</p>
+<div class="card"><h2>Conexiones</h2><div id="status">Cargando…</div>
+<button onclick="loadStatus(1)">Probar claves</button></div>
+<div class="card"><h2>Partidos y directo</h2>
+<button onclick="loadFixtures()">Partidos de hoy</button>
+<button onclick="loadLive()">Directo</button>
+<label><input type="checkbox" id="autoLive"> Auto directo cada 5 min</label>
+<div id="fixtures"></div></div>
+<div class="card"><h2>Cuotas</h2>
+<select id="league">
+<option value="soccer_spain_la_liga">LaLiga</option><option value="soccer_spain_segunda_division">Segunda</option>
+<option value="soccer_epl">Premier League</option><option value="soccer_italy_serie_a">Serie A</option>
+<option value="soccer_germany_bundesliga">Bundesliga</option><option value="soccer_france_ligue_one">Ligue 1</option>
+<option value="soccer_uefa_champs_league">Champions</option><option value="soccer_uefa_europa_league">Europa League</option>
+</select><button onclick="loadOdds()">Cargar cuotas</button><div id="odds"></div></div>
+<div class="card"><h2>Clasificación</h2>
+<select id="code"><option>PD</option><option>PL</option><option>SA</option><option>BL1</option><option>FL1</option><option>CL</option></select>
+<button onclick="loadStandings()">Cargar</button><div id="standings"></div></div>
+<div class="card"><h2>Calculadora value</h2>
+<input id="prob" type="number" step="0.1" placeholder="Prob. modelo %">
+<input id="price" type="number" step="0.01" placeholder="Cuota">
+<input id="bank" type="number" step="1" placeholder="Bank">
+<button onclick="calc()">Calcular</button><div id="calcOut"></div></div>
+<script>
+let timer=null;
+async function api(path){
+  let headers={};
+  const pw=sessionStorage.getItem('appPassword')||'';
+  if(pw) headers['x-app-password']=pw;
+  let r=await fetch(path,{headers});
+  if(r.status===401){
+    const p=prompt('Contraseña de la app');
+    if(p){sessionStorage.setItem('appPassword',p);return api(path);}
+  }
+  const data=await r.json();
+  if(!r.ok) throw new Error(data.detail||('HTTP '+r.status));
+  return data;
+}
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+async function loadStatus(test=0){
+  const el=document.getElementById('status');
+  try{
+    const s=await api('/api/status?test='+test);
+    el.innerHTML=Object.entries(s).map(([k,v])=>'<div>'+esc(k)+': '+(v.configured?'<span class="ok">configurada</span>':'<span class="bad">sin clave</span>')+' · uso '+v.usage+'/'+v.cap+(v.test?' · prueba: '+esc(v.test):'')+'</div>').join('');
+  }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
+}
+function renderFixtures(res,el){
+  const rows=(res.data.response||[]).slice(0,120).map(x=>{
+    const f=x.fixture||{},t=x.teams||{},g=x.goals||{},l=x.league||{};
+    return '<tr><td>'+esc(l.name)+'</td><td>'+esc(t.home?.name)+' - '+esc(t.away?.name)+'</td><td>'+esc(g.home??'-')+'-'+esc(g.away??'-')+'</td><td>'+esc(f.status?.short)+' '+esc(f.status?.elapsed??'')+'</td><td>'+esc(f.id)+'</td></tr>';
+  }).join('');
+  el.innerHTML='<p class="muted">Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s</p><table><tr><th>Liga</th><th>Partido</th><th>Marcador</th><th>Estado</th><th>ID</th></tr>'+rows+'</table>';
+}
+async function loadFixtures(){const el=document.getElementById('fixtures');el.textContent='Cargando…';try{renderFixtures(await api('/api/fixtures'),el);}catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}}
+async function loadLive(){const el=document.getElementById('fixtures');el.textContent='Cargando…';try{renderFixtures(await api('/api/live'),el);}catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}}
+async function loadOdds(){
+  const el=document.getElementById('odds');el.textContent='Cargando…';
+  try{
+    const res=await api('/api/odds?league='+document.getElementById('league').value);
+    const rows=(res.data||[]).map(ev=>{
+      const best={};
+      (ev.bookmakers||[]).forEach(b=>(b.markets||[]).filter(m=>m.key==='h2h').forEach(m=>(m.outcomes||[]).forEach(o=>{
+        if(!best[o.name]||o.price>best[o.name].price) best[o.name]={price:o.price,book:b.title};
+      })));
+      const txt=Object.entries(best).map(([n,v])=>esc(n)+': <b>'+v.price+'</b> ('+esc(v.book)+')').join(' · ');
+      return '<tr><td>'+esc(ev.home_team)+' - '+esc(ev.away_team)+'</td><td>'+txt+'</td></tr>';
+    }).join('');
+    el.innerHTML='<p class="muted">Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s</p><table>'+rows+'</table>';
+  }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
+}
+async function loadStandings(){
+  const el=document.getElementById('standings');el.textContent='Cargando…';
+  try{
+    const res=await api('/api/standings?code='+document.getElementById('code').value);
+    const table=res.data.standings?.[0]?.table||[];
+    el.innerHTML='<table>'+table.map(r=>'<tr><td>'+r.position+'</td><td>'+esc(r.team?.name)+'</td><td>'+r.points+'</td><td>'+r.won+'-'+r.draw+'-'+r.lost+'</td></tr>').join('')+'</table>';
+  }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
+}
+function calc(){
+  const p=parseFloat(document.getElementById('prob').value)/100;
+  const o=parseFloat(document.getElementById('price').value);
+  const bank=parseFloat(document.getElementById('bank').value)||0;
+  const edge=p*o-1;
+  const kelly=o>1?Math.max(0,(p*o-1)/(o-1)):0;
+  document.getElementById('calcOut').innerHTML='Edge: <b>'+(edge*100).toFixed(2)+'%</b> · Kelly completo: '+(kelly*100).toFixed(2)+'% · Kelly 1/4: '+(bank*kelly/4).toFixed(2)+' €';
+}
+document.getElementById('autoLive').addEventListener('change',e=>{
+  if(timer) clearInterval(timer);
+  if(e.target.checked){loadLive();timer=setInterval(loadLive,300000);}
+});
+loadStatus(0);
+</script></body></html>
+"""
+
+@app.get("/", response_class=HTMLResponse)
+def home():
+    return HTML
