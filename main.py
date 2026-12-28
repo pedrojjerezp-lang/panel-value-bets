@@ -1005,7 +1005,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 @media(max-width:640px){body{padding-left:10px;padding-right:10px}.hero{display:block;padding:20px}.hero .primary{width:100%;margin-top:8px}.kpi-grid{grid-template-columns:repeat(2,1fr)}.action-grid{grid-template-columns:1fr 1fr}.action{min-height:132px;padding:15px}.form-grid{grid-template-columns:1fr 1fr}.preset-row{grid-template-columns:1fr 1fr}.league-actions{grid-template-columns:1fr}.toggle-row{grid-template-columns:1fr}.market-row{grid-template-columns:1fr}.nextgoal{grid-template-columns:repeat(3,1fr)}.vs-grid{grid-template-columns:1fr}.vs{margin:0 auto}.stat-cards{grid-template-columns:1fr}.pick-controls{grid-template-columns:1fr 1fr}.fixture-card{grid-template-columns:58px 1fr auto;padding:12px}.teams{font-size:16px}.odds-box .price{font-size:21px}.screen-head{align-items:flex-start}.brand span{display:none}}
 @media(min-width:920px){body{padding-left:238px;padding-bottom:34px}.bottom-nav{display:none}.side-nav{display:flex;flex-direction:column;gap:7px;position:fixed;left:0;top:0;bottom:0;width:218px;padding:84px 16px 18px;background:#081426;border-right:1px solid #1c2f4f;z-index:20}.side-nav button{text-align:left;background:transparent;color:#9db0cf;padding:13px 14px}.side-nav button.active{background:#12325f;color:#fff}.topbar{margin-left:-224px;padding-left:18px;padding-right:18px}}
 </style></head><body>
-<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 17</div></header>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 18</div></header>
 <nav class="side-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
@@ -1017,7 +1017,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 </nav>
 <main>
 <section id="screen-inicio" class="screen active">
-<div class="hero"><div><p class="eyebrow">SIN 1X2 · TODOS LOS MERCADOS</p><h1>Tus 3 mejores picks del día</h1><p>Busco value en goles, ambos marcan, hándicap, córners y tarjetas. El 1X2 solo se usa como referencia para calcular probabilidades, nunca como pick.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar 3 picks de hoy</button></div>
+<div class="hero"><div><p class="eyebrow">SIN 1X2 · PROB. REAL ≥65%</p><h1>Tus 3 mejores picks del día</h1><p>Busco value con probabilidad real del 65% o más en goles, ambos marcan, hándicap, córners y tarjetas. El 1X2 solo se usa como referencia para calcular probabilidades, nunca como pick.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar 3 picks de hoy</button></div>
 <div id="dailyPicksHome"></div>
 <div class="kpi-grid">
 <div class="kpi green"><b id="homeGreen">0</b><span>Value en mercados</span></div>
@@ -1122,8 +1122,8 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="action-grid" style="margin-bottom:12px"><button class="action" onclick="showScreen('explorador')"><span class="icon">◉</span><b>Explorador</b><span>Forma, H2H y últimos partidos.</span></button><button class="action" onclick="showScreen('alarmas')"><span class="icon">⚑</span><b>Alarmas</b><span>Avisos cuando aparezca value.</span></button></div>
 <div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
 <div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100" onchange="setBank(this.value)"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
-<div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas principales. 2. Elige hasta 6 partidos. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula forma en casa/fuera, Over 2.5, ambos marcan y, donde la fuente lo trae, córners y tarjetas. 5. Ordena los 3 picks sin 1X2 evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
-<div class="panel"><details><summary>Ajustes y conexiones</summary><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 17: control automático. Registra los 3 picks, captura cuota de cierre y CLV si abres cerca del inicio, liquida resultados y separa rendimiento por mercado, liga, casa y estado.</p></details></div>
+<div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas principales. 2. Elige 6 partidos y, si no salen 3 picks con probabilidad real del 65% o más, revisa hasta 10. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula forma en casa/fuera, Over 2.5, ambos marcan y, donde la fuente lo trae, córners y tarjetas. 5. Ordena solo picks sin 1X2 con probabilidad real ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
+<div class="panel"><details><summary>Ajustes y conexiones</summary><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 18: picks del día solo con probabilidad real del 65% o más. Mantiene control automático, cierre, CLV y rendimiento por mercado, liga, casa y estado.</p></details></div>
 </section>
 </main>
 <nav class="bottom-nav">
@@ -1688,8 +1688,16 @@ function selectDailyCandidates(analysed,limit=8){
     const t=Date.parse(item.ev.commence_time),hours=(t-now)/3600000;
     let score=(madridDateKey(t)===today?35:0)+(priority[item.leagueKey]||10)+Math.max(0,12-hours/3);
     if(item.model){
-      [item.model.over25,item.model.btts,item.model.corners95,item.model.cards45].forEach(p=>{score+=Math.max(0,1-Math.abs(p-0.55)/0.45)*8;});
+      [item.model.over25,item.model.btts,item.model.corners95,item.model.cards45].forEach(p=>{
+        if(p===null||p===undefined||!isFinite(p))return;
+        const bestSide=Math.max(p,1-p);
+        score+=Math.max(0,bestSide-0.58)*90;
+        if(bestSide>=0.65)score+=4;
+      });
     }
+    const favourite=Math.max(...item.lines.map(x=>x.fair||0),0);
+    if(favourite>=0.65)score+=10;
+    else if(favourite>=0.60)score+=5;
     const disagreement=Math.max(...item.lines.map(x=>Math.max(x.spainEdge??-9,x.betfairEdge??-9)),-9);
     if(disagreement>-9)score+=Math.min(Math.max(disagreement,0),0.08)*120;
     if(item.lines.some(x=>x.bestSpain))score+=8;
@@ -1709,9 +1717,9 @@ function selectDailyCandidates(analysed,limit=8){
 function normKey(s){
   return String(s||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
 }
+const DAILY_MIN_FAIR=0.65;
 function selectTopDailyPicks(allPicks){
-  let pool=(allPicks||[]).filter(p=>p.fair>=0.32&&p.fair<=0.78&&p.price>=1.32&&p.price<=3.4&&p.edge>=0.005);
-  if(pool.length<3)pool=(allPicks||[]).filter(p=>p.fair>=0.30&&p.fair<=0.82&&p.price>=1.25&&p.price<=3.8&&p.edge>=-0.01);
+  let pool=(allPicks||[]).filter(p=>p.fair>=DAILY_MIN_FAIR&&p.fair<=0.92&&p.price>=1.10&&p.price<=2.10&&p.edge>=0.005);
   const seen=new Set();
   pool=pool.filter(p=>{
     const key=normKey(p.match)+'|'+normKey(p.market)+'|'+normKey(p.selection);
@@ -1727,6 +1735,7 @@ function selectTopDailyPicks(allPicks){
       const teamExposure=[p.home,p.away].filter(t=>usedTeams.has(normKey(t))).length;
       const group=p.correlationGroup||correlationGroup(p.market);
       const adjusted=p.score
+        -(p.fair>0.78?(p.fair-0.78)*160:0)
         -(marketCount[p.market]||0)*7
         -(groupCount[group]||0)*5
         -(leagueCount[p.leagueKey||p.league]||0)*4
@@ -1816,20 +1825,32 @@ function dailyPickCard(p,rank){
 }
 function renderDailyPicks(data){
   lastDailyData=data||null;
-  const html=!data||!data.picks||!data.picks.length
-    ? '<div class="daily-panel"><div class="daily-head"><div><h2>3 mejores picks del día</h2><p>Sin 1X2 · goles, ambos marcan, hándicap, córners y tarjetas.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar ahora</button></div>'+dailyBankRow()+'<div class="empty"><b>Se lanzan solos al abrir</b>Si hoy todavía no están hechos, la app los prepara automáticamente. También puedes lanzarlos ahora.</div></div>'
-    : '<div class="daily-panel"><div class="daily-head"><div><h2>'+(data.date===madridDateKey(Date.now())?'3 mejores picks del día':'Últimos 3 picks lanzados')+'</h2><p>Sin 1X2 · '+data.checked+' partidos comprobados a fondo'+(data.generatedAt?' · '+new Date(data.generatedAt).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'}):'')+'</p></div><button class="ghost" onclick="generateDailyPicks()">Actualizar</button></div>'
+  const today=madridDateKey(Date.now());
+  const hasPicks=!!(data&&data.picks&&data.picks.length);
+  const generatedToday=!!(data&&data.date===today&&data.generatedAt);
+  const checked=data&&data.checked?data.checked:0;
+  const generatedTime=data&&data.generatedAt?new Date(data.generatedAt).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'}):'';
+  const html=!hasPicks
+    ? '<div class="daily-panel"><div class="daily-head"><div><h2>3 picks del día · prob. real ≥65%</h2><p>Sin 1X2 · goles, ambos marcan, hándicap, córners y tarjetas.</p></div><button class="primary" onclick="generateDailyPicks()">'+(generatedToday?'Actualizar':'Lanzar ahora')+'</button></div>'+dailyBankRow()
+      +(generatedToday
+        ? '<div class="empty"><b>Hoy no ha salido ningún pick ≥65%</b>He comprobado '+checked+' partidos y ninguno cumple probabilidad real del 65% o más con value suficiente. No fuerzo picks por debajo del 65%.'+(generatedTime?'<br><br>Última revisión: '+generatedTime:'')+'</div>'
+        : '<div class="empty"><b>Se lanzan solos al abrir</b>Si hoy todavía no están hechos, la app los prepara automáticamente buscando solo probabilidad real del 65% o más. También puedes lanzarlos ahora.</div>')
+      +'</div>'
+    : '<div class="daily-panel"><div class="daily-head"><div><h2>'+(data.date===today?'3 picks del día · prob. real ≥65%':'Últimos picks lanzados · prob. real ≥65%')+'</h2><p>Sin 1X2 · '+checked+' partidos comprobados a fondo'+(generatedTime?' · '+generatedTime:'')+'</p></div><button class="ghost" onclick="generateDailyPicks()">Actualizar</button></div>'
       +dailyBankRow()+'<div class="daily-grid">'+data.picks.map((p,i)=>dailyPickCard(p,i+1)).join('')+'</div>'
-      +(data.picks.length<3?'<p class="warn">Solo han salido '+data.picks.length+' opciones razonables. No fuerzo picks sin value.</p>':'')
-      +'<p class="detail-note">Regla simple: entra solo si la casa mantiene la cuota mínima o más. Verde: value confirmado en España. Ámbar: confirmar cuota exacta. CERCA: todavía no entra.</p></div>';
+      +(data.picks.length<3?'<p class="warn">Solo han salido '+data.picks.length+' picks con probabilidad real ≥65%. No completo con picks por debajo del 65%.</p>':'')
+      +'<p class="detail-note">Regla simple: solo entran picks con probabilidad real del 65% o más. Aun así, entra solo si la casa mantiene la cuota mínima o más. Verde: value confirmado en España. Ámbar: confirmar cuota exacta. CERCA: todavía no entra.</p></div>';
   ['dailyPicksHome','dailyPicksPanel'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML=html;});
 }
 function renderDailyLoading(text){
-  const html='<div class="daily-panel"><div class="daily-head"><div><h2>3 mejores picks del día</h2><p>Sin 1X2 · buscando en todos los mercados.</p></div></div><div class="loading">'+esc(text)+'</div></div>';
+  const html='<div class="daily-panel"><div class="daily-head"><div><h2>3 picks del día · prob. real ≥65%</h2><p>Sin 1X2 · buscando solo probabilidad real del 65% o más.</p></div></div><div class="loading">'+esc(text)+'</div></div>';
   ['dailyPicksHome','dailyPicksPanel'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML=html;});
 }
 function loadStoredDailyPicks(){
-  try{return JSON.parse(localStorage.getItem('dailyPicksV12')||'null');}catch(e){return null;}
+  try{
+    const data=JSON.parse(localStorage.getItem('dailyPicksV12')||'null');
+    return data&&data.version===18?data:null;
+  }catch(e){return null;}
 }
 let dailyRunning=false;
 async function generateDailyPicks(auto=false){
@@ -1841,15 +1862,15 @@ async function generateDailyPicks(auto=false){
   renderDailyLoading('Buscando partidos de hoy en las ligas principales…');
   const analysed=await scanOdds('principales',{skipConfirm:true});
   if(!analysed){renderDailyPicks(loadStoredDailyPicks());return;}
-  const candidates=selectDailyCandidates(analysed,6);
+  const candidates=selectDailyCandidates(analysed,10);
   if(!candidates.length){
-    const data={version:17,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,picks:[]};
+    const data={version:18,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,picks:[]};
     localStorage.setItem('dailyPicksV12',JSON.stringify(data));renderDailyPicks(data);return;
   }
   const allPicks=[];let checked=0;
   for(let i=0;i<candidates.length;i++){
     const item=candidates[i];
-    renderDailyLoading('Comprobando mercados y forma automática '+(i+1)+'/'+candidates.length+': '+item.ev.home_team+' - '+item.ev.away_team);
+    renderDailyLoading((i>=6?'Buscando más opciones con prob. real ≥65% ':'Comprobando mercados y forma automática ')+(i+1)+'/'+candidates.length+': '+item.ev.home_team+' - '+item.ev.away_team);
     try{
       try{
         const auto=await api('/api/auto-stats?league='+encodeURIComponent(item.leagueKey)+'&home='+encodeURIComponent(item.ev.home_team)+'&away='+encodeURIComponent(item.ev.away_team));
@@ -1861,11 +1882,12 @@ async function generateDailyPicks(auto=false){
       item.marketPicks.sort((a,b)=>b.score-a.score);
       checked++;
       allPicks.push(...item.marketPicks);
+      if(i>=5&&selectTopDailyPicks(allPicks).length>=3)break;
     }catch(e){item.marketPicks=[];}
   }
-  lastMeta='3 picks sin 1X2 · '+checked+' partidos comprobados en todos los mercados';
+  lastMeta='3 picks sin 1X2 · prob. real ≥65% · '+checked+' partidos comprobados en todos los mercados';
   renderOdds(lastAnalysed,lastMeta);
-  const data={version:17,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,picks:selectTopDailyPicks(allPicks)};
+  const data={version:18,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,picks:selectTopDailyPicks(allPicks)};
   registerDailyPicks(data.picks);
   localStorage.setItem('dailyPicksV12',JSON.stringify(data));
   renderDailyPicks(data);
@@ -1877,9 +1899,9 @@ async function generateDailyPicks(auto=false){
 function autoDailyOnOpen(){
   const today=madridDateKey(Date.now());
   const stored=loadStoredDailyPicks();
-  if(stored&&stored.date===today&&stored.version===17)return;
-  if(localStorage.getItem('dailyAutoAttemptV17')===today)return;
-  localStorage.setItem('dailyAutoAttemptV17',today);
+  if(stored&&stored.date===today&&stored.version===18)return;
+  if(localStorage.getItem('dailyAutoAttemptV18')===today)return;
+  localStorage.setItem('dailyAutoAttemptV18',today);
   setTimeout(()=>generateDailyPicks(true),900);
 }
 function renderOdds(analysed,meta){
@@ -2281,7 +2303,7 @@ function renderPicks(){
   let lastControl=null;
   try{lastControl=JSON.parse(localStorage.getItem('pickControlLastV17')||'null');}catch(e){}
   if(control){
-    control.innerHTML='<div class="control-box"><b>Control automático V17</b><br>'
+    control.innerHTML='<div class="control-box"><b>Control automático V18</b><br>'
       +(lastControl?esc(lastControl.message)+'<br><span class="muted">Última revisión: '+esc(new Date(lastControl.at).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}))+'</span>':'Al abrir la app reviso cierres cercanos y resultados terminados.')
       +'<br><span class="muted">Pendientes: '+st.pending+' · liquidados: '+st.settled+' · con CLV: '+st.clvN+' · los automáticos usan el stake sugerido como seguimiento</span></div>';
   }
