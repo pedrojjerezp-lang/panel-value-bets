@@ -220,7 +220,7 @@ async def odds(request: Request, league: str = "soccer_spain_la_liga", force: in
     require_auth(request)
     if league not in LEAGUES:
         raise HTTPException(status_code=400, detail="Liga no permitida")
-    return await cached_fetch("odds:v3:" + league, 12 * 3600, force, "oddsApi",
+    return await cached_fetch("odds:v5:" + league, 900, force, "oddsApi",
         "https://api.the-odds-api.com/v4/sports/" + league + "/odds",
         {}, {"apiKey": KEYS["oddsApi"], "regions": "eu", "markets": "h2h", "oddsFormat": "decimal"}, cost=1)
 
@@ -272,7 +272,7 @@ button{cursor:pointer;background:#2563eb;border:0}.ok{color:#4ade80}.warn{color:
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:7px;border-bottom:1px solid #26365c;text-align:left}
 </style></head><body>
 <h1>Panel Value Bets</h1>
-<p class="muted">Backend externo con caché y control de cuota para planes gratuitos.</p>
+<p class="muted">Backend externo con caché y control de cuota para planes gratuitos. Versión 5: filtro España estricto.</p>
 <div class="card"><h2>Conexiones</h2><div id="status">Cargando…</div>
 <button onclick="loadStatus(1)">Probar claves</button></div>
 <div class="card"><h2>Partidos y directo</h2>
@@ -286,7 +286,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:7px;borde
 <option value="soccer_epl">Premier League</option><option value="soccer_italy_serie_a">Serie A</option>
 <option value="soccer_germany_bundesliga">Bundesliga</option><option value="soccer_france_ligue_one">Ligue 1</option>
 <option value="soccer_uefa_champs_league">Champions</option><option value="soccer_uefa_europa_league">Europa League</option>
-</select><button onclick="loadOdds()">Cargar cuotas</button><div id="odds"></div></div>
+</select><button onclick="loadOdds()">Cargar cuotas</button><button onclick="loadOdds(1)">Actualizar</button><div id="odds"></div></div>
 <div class="card"><h2>Clasificación</h2>
 <select id="code"><option>PD</option><option>PL</option><option>SA</option><option>BL1</option><option>FL1</option><option>CL</option></select>
 <button onclick="loadStandings()">Cargar</button><div id="standings"></div></div>
@@ -330,11 +330,12 @@ function renderFixtures(res,el){
 }
 async function loadFixtures(){const el=document.getElementById('fixtures');el.textContent='Cargando…';try{renderFixtures(await api('/api/fixtures'),el);}catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}}
 async function loadLive(){const el=document.getElementById('fixtures');el.textContent='Cargando…';try{renderFixtures(await api('/api/live'),el);}catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}}
-async function loadOdds(){
+async function loadOdds(force=0){
   const el=document.getElementById('odds');el.textContent='Cargando…';
   try{
-    const res=await api('/api/odds?league='+document.getElementById('league').value);
-    const spainLikely=new Set(['sport888','betfair_ex_eu','williamhill']);
+    const res=await api('/api/odds?league='+document.getElementById('league').value+(force?'&force=1':''));
+    const spainLikely=new Set(['sport888','betsson','williamhill']);
+    const groupOf=k=>k.startsWith('unibet')?'unibet':(k.startsWith('winamax')?'winamax':(k.startsWith('sport888')?'sport888':k));
     const analysed=(res.data||[]).map(ev=>{
       const offers={}; const books=[];
       (ev.bookmakers||[]).forEach(b=>{
@@ -345,9 +346,9 @@ async function loadOdds(){
         m.outcomes.forEach(o=>{
           prices[o.name]=o.price;
           const exchange=(b.key==='betfair_ex_eu'||b.key==='matchbook');
-          const effective=exchange?1+(o.price-1)*0.95:o.price;
+          const effective=exchange?1+(o.price-1)*0.98:o.price;
           if(!offers[o.name]) offers[o.name]=[];
-          offers[o.name].push({price:o.price,effective,book:b.title,key:b.key,exchange,updated});
+          offers[o.name].push({price:o.price,effective,book:b.title,key:b.key,group:groupOf(b.key),exchange,updated});
         });
         const over=Object.values(prices).reduce((a,p)=>a+1/p,0);
         books.push({key:b.key,title:b.title,prices,over,updated});
@@ -356,22 +357,23 @@ async function loadOdds(){
       const ref=books.find(b=>b.key==='pinnacle')||books.find(b=>b.key==='betfair_ex_eu')||books.find(b=>b.key==='matchbook')||books.slice().sort((a,b)=>a.over-b.over)[0];
       const newest=Math.max(...books.map(b=>b.updated||0),0);
       const lines=Object.entries(offers).map(([name,list])=>{
-        const v=list[0], second=list[1]||null;
-        let fair=null,edge=null,secondEdge=null,refPrice=null;
+        const v=list[0], second=list.find(o=>o.group!==v.group)||null, secondSpain=list.find(o=>o.group!==v.group&&spainLikely.has(o.key))||null;
+        let fair=null,edge=null,secondEdge=null,secondSpainEdge=null,refPrice=null;
         if(ref&&ref.prices[name]){
           refPrice=ref.prices[name];
           fair=(1/refPrice)/ref.over;
           edge=fair*v.effective-1;
           if(second) secondEdge=fair*second.effective-1;
+          if(secondSpain) secondSpainEdge=fair*secondSpain.effective-1;
         }
-        const stale=!!(v.updated&&newest&&newest-v.updated>3*3600*1000);
+        const stale=!!(v.updated&&((newest&&newest-v.updated>3*3600*1000)||Date.now()-v.updated>3*3600*1000));
         let status='',reason='',cls='muted',score=(edge===null?-9:edge);
         if(edge!==null&&edge>=0.03){
-          if(spainLikely.has(v.key)&&edge<=0.12&&secondEdge!==null&&secondEdge>=0.03&&!stale){
-            status='VALUE confirmado';cls='ok';score=edge;
+          if(spainLikely.has(v.key)&&edge<=0.12&&secondSpainEdge!==null&&secondSpainEdge>=0.03&&!stale){
+            status='VALUE probable España';cls='ok';score=edge;
           }else{
             status='REVISAR';cls='warn';score=0.02+Math.min(edge,0.12)/10;
-            reason=!spainLikely.has(v.key)?'casa no española':(stale?'cuota antigua':(edge>0.12?'edge demasiado alto':'sin confirmación de otra casa'));
+            reason=edge>0.12?'edge demasiado alto':(stale?'cuota antigua':(v.key==='betfair_ex_eu'?'comprobar cuota y liquidez en Betfair.es':(!spainLikely.has(v.key)?'casa no española':'sin confirmación española')));
           }
         }else if(edge!==null&&edge>=0.015){cls='';}
         return {name,v,second,fair,edge,secondEdge,refPrice,status,reason,cls,score};
@@ -386,12 +388,13 @@ async function loadOdds(){
         const statusTxt=x.status?' · '+x.status+(x.reason?': '+x.reason:''):'';
         const secondTxt=x.second?'2ª mejor: '+x.second.price+' ('+esc(x.second.book)+')'+(x.secondEdge===null?'':' · edge '+(x.secondEdge>=0?'+':'')+(x.secondEdge*100).toFixed(1)+'%'):'Sin segunda casa';
         const refTxt=x.refPrice?' · referencia: '+x.refPrice:'';
-        const commissionTxt=x.v.exchange?' · edge tras comisión aprox.':'';
-        return '<div class="'+x.cls+'">'+esc(label)+': <b>'+x.v.price+'</b> ('+esc(x.v.book)+')'+edgeTxt+statusTxt+'<br><span class="muted">'+secondTxt+refTxt+commissionTxt+'</span></div>';
+        const commissionTxt=x.v.exchange?' · edge tras comisión 2% aprox.':'';
+        const ageTxt=x.v.updated?' · cuota hace '+Math.max(0,Math.round((Date.now()-x.v.updated)/60000))+' min':'';
+        return '<div class="'+x.cls+'">'+esc(label)+': <b>'+x.v.price+'</b> ('+esc(x.v.book)+')'+edgeTxt+statusTxt+'<br><span class="muted">'+secondTxt+refTxt+commissionTxt+ageTxt+'</span></div>';
       }).join('');
       return '<tr><td>'+esc(when)+'<br><b>'+esc(ev.home_team)+' - '+esc(ev.away_team)+'</b>'+(ref?'<br><span class="muted">Referencia: '+esc(ref.title)+'</span>':'')+'</td><td>'+txt+'</td></tr>';
     }).join('');
-    el.innerHTML='<p class="muted">Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s. Verde: VALUE confirmado, edge 3-12%, segunda casa también 3% o más y casa probablemente disponible en España. Ámbar: REVISAR, posible cuota rara, antigua o no disponible en España.</p><table>'+rows+'</table>';
+    el.innerHTML='<p class="muted">Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s. Verde: VALUE probable España, edge 3-12% y otra casa española también 3% o más. Betfair sale ámbar porque el feed europeo puede no coincidir con la liquidez española. Comprueba siempre la cuota exacta en la casa .es.</p><table>'+rows+'</table>';
   }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
 }
 async function loadStandings(){
