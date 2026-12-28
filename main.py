@@ -97,6 +97,30 @@ async def cached_fetch(cache_key, ttl, force, provider, url, headers=None, param
     cache_set(cache_key, data)
     return {"source": "api", "age_seconds": 0, "data": data}
 
+
+def api_errors(data):
+    if isinstance(data, dict):
+        errs = data.get("errors")
+        if isinstance(errs, dict) and errs:
+            return "; ".join(str(k) + ": " + str(v) for k, v in errs.items())
+        if isinstance(errs, list) and errs:
+            return "; ".join(str(e) for e in errs)
+    return ""
+
+def normalize_football_data(data, notice=""):
+    rows = []
+    for m in (data.get("matches") or []):
+        score = ((m.get("score") or {}).get("fullTime") or {})
+        rows.append({
+            "fixture": {"id": m.get("id"), "date": m.get("utcDate"),
+                        "status": {"short": m.get("status"), "elapsed": m.get("minute")}},
+            "league": {"name": (m.get("competition") or {}).get("name")},
+            "teams": {"home": {"name": (m.get("homeTeam") or {}).get("name")},
+                      "away": {"name": (m.get("awayTeam") or {}).get("name")}},
+            "goals": {"home": score.get("home"), "away": score.get("away")},
+        })
+    return {"response": rows, "notice": notice, "errors": {}}
+
 @app.get("/health")
 def health():
     return {"ok": True}
@@ -129,16 +153,52 @@ async def fixtures(request: Request, date: str = "", force: int = 0):
     require_auth(request)
     if not date:
         date = datetime.datetime.now(ZoneInfo("Europe/Madrid")).strftime("%Y-%m-%d")
-    return await cached_fetch("fixtures:" + date, 6 * 3600, force, "apiFootball",
-        "https://v3.football.api-sports.io/fixtures",
-        {"x-apisports-key": KEYS["apiFootball"]}, {"date": date, "timezone": "Europe/Madrid"})
+    cache_key = "fixtures:v2:" + date
+    if not force:
+        hit = cache_get(cache_key, 6 * 3600)
+        if hit:
+            return hit
+    notice = ""
+    if KEYS["apiFootball"]:
+        data = await fetch_json("apiFootball", "https://v3.football.api-sports.io/fixtures",
+            {"x-apisports-key": KEYS["apiFootball"]}, {"date": date, "timezone": "Europe/Madrid"})
+        if data.get("response") and not api_errors(data):
+            cache_set(cache_key, data)
+            return {"source": "api", "age_seconds": 0, "data": data}
+        notice = api_errors(data) or "API-Football no devolvió partidos para esta fecha."
+    if KEYS["footballData"]:
+        data = await fetch_json("footballData", "https://api.football-data.org/v4/matches",
+            {"X-Auth-Token": KEYS["footballData"]}, {"dateFrom": date, "dateTo": date})
+        out = normalize_football_data(data, notice)
+        cache_set(cache_key, out)
+        return {"source": "api", "age_seconds": 0, "data": out}
+    out = {"response": [], "errors": {"plan": notice or "Falta una clave para partidos actuales."}}
+    return {"source": "api", "age_seconds": 0, "data": out}
 
 @app.get("/api/live")
 async def live(request: Request, force: int = 0):
     require_auth(request)
-    return await cached_fetch("live", 300, force, "apiFootball",
-        "https://v3.football.api-sports.io/fixtures",
-        {"x-apisports-key": KEYS["apiFootball"]}, {"live": "all", "timezone": "Europe/Madrid"})
+    cache_key = "live:v2"
+    if not force:
+        hit = cache_get(cache_key, 300)
+        if hit:
+            return hit
+    notice = ""
+    if KEYS["apiFootball"]:
+        data = await fetch_json("apiFootball", "https://v3.football.api-sports.io/fixtures",
+            {"x-apisports-key": KEYS["apiFootball"]}, {"live": "all", "timezone": "Europe/Madrid"})
+        if data.get("response") and not api_errors(data):
+            cache_set(cache_key, data)
+            return {"source": "api", "age_seconds": 0, "data": data}
+        notice = api_errors(data)
+    if KEYS["footballData"]:
+        data = await fetch_json("footballData", "https://api.football-data.org/v4/matches",
+            {"X-Auth-Token": KEYS["footballData"]}, {"status": "LIVE"})
+        out = normalize_football_data(data, notice)
+        cache_set(cache_key, out)
+        return {"source": "api", "age_seconds": 0, "data": out}
+    out = {"response": [], "errors": {"plan": notice or "Falta una clave para directo actual."}}
+    return {"source": "api", "age_seconds": 0, "data": out}
 
 @app.get("/api/predictions")
 async def predictions(request: Request, fixture: int, force: int = 0):
@@ -251,11 +311,13 @@ async function loadStatus(test=0){
   }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
 }
 function renderFixtures(res,el){
+  const errs=res.data.errors&&Object.keys(res.data.errors).length?Object.values(res.data.errors).join(' '):'';
+  const notice=res.data.notice||'';
   const rows=(res.data.response||[]).slice(0,120).map(x=>{
     const f=x.fixture||{},t=x.teams||{},g=x.goals||{},l=x.league||{};
     return '<tr><td>'+esc(l.name)+'</td><td>'+esc(t.home?.name)+' - '+esc(t.away?.name)+'</td><td>'+esc(g.home??'-')+'-'+esc(g.away??'-')+'</td><td>'+esc(f.status?.short)+' '+esc(f.status?.elapsed??'')+'</td><td>'+esc(f.id)+'</td></tr>';
   }).join('');
-  el.innerHTML='<p class="muted">Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s</p><table><tr><th>Liga</th><th>Partido</th><th>Marcador</th><th>Estado</th><th>ID</th></tr>'+rows+'</table>';
+  el.innerHTML='<p class="muted">Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s</p>'+(errs?'<p class="bad">'+esc(errs)+'</p>':'')+(notice?'<p class="muted">'+esc(notice)+'</p>':'')+'<table><tr><th>Liga</th><th>Partido</th><th>Marcador</th><th>Estado</th><th>ID</th></tr>'+rows+'</table>';
 }
 async function loadFixtures(){const el=document.getElementById('fixtures');el.textContent='Cargando…';try{renderFixtures(await api('/api/fixtures'),el);}catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}}
 async function loadLive(){const el=document.getElementById('fixtures');el.textContent='Cargando…';try{renderFixtures(await api('/api/live'),el);}catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}}
