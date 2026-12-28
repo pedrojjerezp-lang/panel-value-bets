@@ -139,6 +139,14 @@ def cache_get(key, ttl):
         return None
     return {"source": "cache", "age_seconds": int(age), "data": json.loads(row[0])}
 
+def cache_get_any(key):
+    conn = db()
+    row = conn.execute("SELECT payload, updated FROM cache WHERE k=?", (key,)).fetchone()
+    conn.close()
+    if not row:
+        return None
+    return {"source": "cache", "age_seconds": int(time.time() - row[1]), "data": json.loads(row[0])}
+
 def cache_set(key, payload):
     conn = db()
     conn.execute("INSERT INTO cache(k, payload, updated) VALUES(?,?,?) ON CONFLICT(k) DO UPDATE SET payload=excluded.payload, updated=excluded.updated", (key, json.dumps(payload), time.time()))
@@ -344,14 +352,15 @@ async def odds(request: Request, league: str = "soccer_spain_la_liga", force: in
 
 
 @app.get("/api/event-markets")
-async def event_markets(request: Request, league: str, event: str, force: int = 0):
+async def event_markets(request: Request, league: str, event: str, force: int = 0, fresh: int = 0):
     require_auth(request)
     if league not in LEAGUES:
         raise HTTPException(status_code=400, detail="Liga no permitida")
     if not event or len(event) > 80 or any(not (c.isalnum() or c in "-_") for c in event):
         raise HTTPException(status_code=400, detail="Partido no permitido")
     markets = "totals,spreads,btts,alternate_totals_corners,alternate_totals_cards"
-    return await cached_fetch("event-markets:v12:" + league + ":" + event, 7200, force, "oddsApi",
+    cache_key = ("event-markets-closing:v17:" if fresh else "event-markets:v12:") + league + ":" + event
+    return await cached_fetch(cache_key, 600 if fresh else 7200, force, "oddsApi",
         "https://api.the-odds-api.com/v4/sports/" + league + "/events/" + event + "/odds",
         {}, {"apiKey": KEYS["oddsApi"], "regions": "eu", "markets": markets, "oddsFormat": "decimal"}, cost=5)
 
@@ -532,6 +541,13 @@ TEAM_ALIASES = {
     "paris saint germain": "paris sg", "olympique marseille": "marseille",
     "olympique lyon": "lyon", "sporting cp": "sp lisbon",
     "sporting lisbon": "sp lisbon",
+    "internazionale": "inter", "inter milan": "inter",
+    "bayern munich": "bayern", "bayern munchen": "bayern",
+    "rb leipzig": "leipzig", "rasenballsport leipzig": "leipzig",
+    "real betis": "betis", "sevilla fc": "sevilla",
+    "olympique de marseille": "marseille", "olympique lyonnais": "lyon",
+    "psv eindhoven": "psv", "ajax amsterdam": "ajax",
+    "sporting braga": "braga", "fc porto": "porto",
 }
 
 def norm_team(name):
@@ -638,38 +654,40 @@ def csv_team_stats(rows, team, venue):
     }
     return base, extra
 
-async def get_csv_rows(code):
+async def get_csv_rows(code, force=False):
     now = datetime.datetime.now(ZoneInfo("Europe/Madrid"))
     start_year = now.year if now.month >= 7 else now.year - 1
     season = str(start_year % 100).zfill(2) + str((start_year + 1) % 100).zfill(2)
     cache_key = "auto-csv:" + season + ":" + code
-    hit = cache_get(cache_key, 4 * 24 * 3600)
-    if hit:
+    hit = cache_get(cache_key, 12 * 3600)
+    if hit and not force:
         return hit["data"]
+    any_hit = cache_get_any(cache_key)
     url = "https://www.football-data.co.uk/mmz4281/" + season + "/" + code + ".csv"
     try:
         async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
             r = await client.get(url, headers={"User-Agent": "ValueStudio personal app"})
         if r.status_code >= 400:
-            return []
+            return any_hit["data"] if any_hit else []
         rows = list(csv.DictReader(io.StringIO(r.text)))
         rows = [{k: v for k, v in row.items() if k in {"Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "HS", "AS", "HC", "AC", "HY", "AY", "HR", "AR"}} for row in rows]
         cache_set(cache_key, rows)
         return rows
     except Exception:
-        return []
+        return any_hit["data"] if any_hit else []
 
-async def get_extra_csv_rows(code):
+async def get_extra_csv_rows(code, force=False):
     cache_key = "auto-extra-csv:" + code
-    hit = cache_get(cache_key, 4 * 24 * 3600)
-    if hit:
+    hit = cache_get(cache_key, 12 * 3600)
+    if hit and not force:
         return hit["data"]
+    any_hit = cache_get_any(cache_key)
     url = "https://www.football-data.co.uk/new/" + code + ".csv"
     try:
         async with httpx.AsyncClient(timeout=20, follow_redirects=True) as client:
             r = await client.get(url, headers={"User-Agent": "ValueStudio personal app"})
         if r.status_code >= 400:
-            return []
+            return any_hit["data"] if any_hit else []
         raw = list(csv.DictReader(io.StringIO(r.text)))
         seasons = [str(x.get("Season") or "") for x in raw if x.get("Season")]
         latest = max(seasons) if seasons else ""
@@ -683,7 +701,7 @@ async def get_extra_csv_rows(code):
         cache_set(cache_key, rows)
         return rows
     except Exception:
-        return []
+        return any_hit["data"] if any_hit else []
 
 @app.get("/api/auto-stats")
 async def auto_stats(request: Request, league: str, home: str, away: str):
@@ -753,6 +771,195 @@ async def auto_stats(request: Request, league: str, home: str, away: str):
             "home": home_out, "away": away_out, "combined": combined}}
 
 
+def _parse_result_date(value):
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        return datetime.date.fromisoformat(text[:10])
+    except Exception:
+        pass
+    for fmt in ("%d/%m/%Y", "%d/%m/%y", "%Y/%m/%d"):
+        try:
+            return datetime.datetime.strptime(text[:10], fmt).date()
+        except Exception:
+            continue
+    return None
+
+def _num_or_none(value):
+    try:
+        if value is None or value == "":
+            return None
+        number = float(str(value).replace("%", ""))
+        return int(number) if number.is_integer() else number
+    except Exception:
+        return None
+
+def _team_match_score(target, candidate):
+    wanted, cand = norm_team(target), norm_team(candidate)
+    if not wanted or not cand:
+        return 0
+    if wanted == cand:
+        return 1
+    wt, ct = set(wanted.split()), set(cand.split())
+    overlap = len(wt & ct) / max(1, min(len(wt), len(ct)))
+    score = max(overlap, difflib.SequenceMatcher(None, wanted, cand).ratio())
+    if wanted in cand or cand in wanted:
+        score = max(score, 0.9)
+    return score
+
+def _result_candidate_score(home, away, cand, target_date):
+    hs = _team_match_score(home, cand.get("home"))
+    aws = _team_match_score(away, cand.get("away"))
+    if hs < 0.62 or aws < 0.62:
+        return -1
+    score = (hs + aws) / 2
+    cand_date = _parse_result_date(cand.get("date"))
+    if target_date and cand_date:
+        diff = abs((cand_date - target_date).days)
+        if diff > 1:
+            return -1
+        score -= diff * 0.03
+    return score
+
+def _csv_result_candidate(row, source):
+    hg, ag = _num_or_none(row.get("FTHG")), _num_or_none(row.get("FTAG"))
+    hc, ac = _num_or_none(row.get("HC")), _num_or_none(row.get("AC"))
+    hy, ay = _num_or_none(row.get("HY")), _num_or_none(row.get("AY"))
+    hr, ar = _num_or_none(row.get("HR")), _num_or_none(row.get("AR"))
+    corners = hc + ac if hc is not None and ac is not None else None
+    cards = hy + ay + (hr or 0) + (ar or 0) if hy is not None and ay is not None else None
+    cards_points = 10 * (hy + ay) + 25 * ((hr or 0) + (ar or 0)) if hy is not None and ay is not None else None
+    return {
+        "found": True, "finished": hg is not None and ag is not None, "status": "FT" if hg is not None and ag is not None else "",
+        "home": row.get("HomeTeam"), "away": row.get("AwayTeam"), "date": row.get("Date"),
+        "homeGoals": hg, "awayGoals": ag, "corners": corners, "cards": cards, "cardsPoints": cards_points,
+        "source": source,
+    }
+
+@app.get("/api/pick-result")
+async def pick_result(request: Request, league: str = "", home: str = "", away: str = "", date: str = "", stats: int = 0):
+    require_auth(request)
+    home, away = home.strip(), away.strip()
+    if len(home) < 2 or len(away) < 2 or len(home) > 80 or len(away) > 80:
+        raise HTTPException(status_code=400, detail="Equipos no permitidos")
+    if league and league not in LEAGUES and league not in AUTO_STATS_LEAGUES:
+        raise HTTPException(status_code=400, detail="Liga no permitida")
+    target_date = _parse_result_date(date)
+    cfg = AUTO_STATS_LEAGUES.get(league) or {}
+    candidates = []
+
+    def best_candidate():
+        scored = []
+        for c in candidates:
+            score = _result_candidate_score(home, away, c, target_date)
+            if stats and c.get("corners") is not None and c.get("cards") is not None:
+                score += 0.02
+            elif stats and c.get("fixtureId"):
+                score += 0.01
+            scored.append((score, c))
+        scored = [(score, c) for score, c in scored if score >= 0.68]
+        if not scored:
+            return None
+        return max(scored, key=lambda x: x[0])[1]
+
+    async def load_csv(force=False):
+        rows = []
+        source = "resultados CSV"
+        if cfg.get("csv"):
+            rows = await get_csv_rows(cfg["csv"], force=force)
+        elif cfg.get("extraCsv"):
+            rows = await get_extra_csv_rows(cfg["extraCsv"], force=force)
+            source = "resultados CSV extra"
+        return [_csv_result_candidate(r, source) for r in rows or []]
+
+    if cfg.get("csv") or cfg.get("extraCsv"):
+        candidates.extend(await load_csv(False))
+        best = best_candidate()
+        today = datetime.datetime.now(ZoneInfo("Europe/Madrid")).date()
+        if (not best or not best.get("finished")) and target_date and abs((today - target_date).days) <= 4:
+            fresh = await load_csv(True)
+            if fresh:
+                candidates = [c for c in candidates if not str(c.get("source", "")).startswith("resultados CSV")] + fresh
+
+    best = best_candidate()
+    if cfg.get("footballData") and KEYS.get("footballData") and (not best or not best.get("finished")):
+        try:
+            res = await cached_fetch("result-fd:" + cfg["footballData"], 1800, 0, "footballData",
+                "https://api.football-data.org/v4/competitions/" + cfg["footballData"] + "/matches",
+                {"X-Auth-Token": KEYS["footballData"]}, {"status": "FINISHED"})
+            for m in ((res.get("data") or {}).get("matches") or []):
+                score = m.get("score") or {}
+                full = score.get("regularTime") or score.get("fullTime") or {}
+                candidates.append({
+                    "found": True, "finished": True, "status": m.get("status") or "FINISHED",
+                    "home": (m.get("homeTeam") or {}).get("name"), "away": (m.get("awayTeam") or {}).get("name"),
+                    "date": m.get("utcDate"), "homeGoals": full.get("home"), "awayGoals": full.get("away"),
+                    "corners": None, "cards": None, "cardsPoints": None, "source": "football-data",
+                })
+        except Exception:
+            pass
+
+    best = best_candidate()
+    needs_stats = bool(stats and best and best.get("finished") and (best.get("corners") is None or best.get("cards") is None))
+    if KEYS.get("apiFootball") and (not best or not best.get("finished") or needs_stats):
+        try:
+            day = (target_date or datetime.datetime.now(ZoneInfo("Europe/Madrid")).date()).isoformat()
+            today = datetime.datetime.now(ZoneInfo("Europe/Madrid")).date()
+            ttl = 1800 if target_date and abs((today - target_date).days) <= 2 else 7 * 24 * 3600
+            res = await cached_fetch("result-apifootball:" + day, ttl, 0, "apiFootball",
+                "https://v3.football.api-sports.io/fixtures",
+                {"x-apisports-key": KEYS["apiFootball"]}, {"date": day, "timezone": "Europe/Madrid"})
+            data = res.get("data") or {}
+            if not api_errors(data):
+                for item in data.get("response") or []:
+                    fixture = item.get("fixture") or {}
+                    status_short = ((fixture.get("status") or {}).get("short") or "")
+                    full = ((item.get("score") or {}).get("fulltime") or {})
+                    goals = item.get("goals") or {}
+                    candidates.append({
+                        "found": True, "finished": status_short in {"FT", "AET", "PEN"}, "status": status_short,
+                        "home": ((item.get("teams") or {}).get("home") or {}).get("name"),
+                        "away": ((item.get("teams") or {}).get("away") or {}).get("name"),
+                        "date": fixture.get("date"),
+                        "homeGoals": full.get("home") if full.get("home") is not None else goals.get("home"),
+                        "awayGoals": full.get("away") if full.get("away") is not None else goals.get("away"),
+                        "corners": None, "cards": None, "cardsPoints": None,
+                        "fixtureId": fixture.get("id"), "source": "API-Football",
+                    })
+        except Exception:
+            pass
+
+    best = best_candidate()
+    if stats and best and best.get("finished") and best.get("fixtureId") and (best.get("corners") is None or best.get("cards") is None):
+        try:
+            res = await cached_fetch("result-apifootball-stats:" + str(best["fixtureId"]), 12 * 3600, 0, "apiFootball",
+                "https://v3.football.api-sports.io/fixtures/statistics",
+                {"x-apisports-key": KEYS["apiFootball"]}, {"fixture": best["fixtureId"]})
+            totals = {"Corner Kicks": 0, "Yellow Cards": 0, "Red Cards": 0}
+            seen = set()
+            for team_stats in ((res.get("data") or {}).get("response") or []):
+                for stat in team_stats.get("statistics") or []:
+                    if stat.get("type") in totals:
+                        value = _num_or_none(stat.get("value"))
+                        if value is not None:
+                            totals[stat["type"]] += value
+                            seen.add(stat["type"])
+            if "Corner Kicks" in seen:
+                best["corners"] = totals["Corner Kicks"]
+            if "Yellow Cards" in seen:
+                best["cards"] = totals["Yellow Cards"] + totals["Red Cards"]
+                best["cardsPoints"] = 10 * totals["Yellow Cards"] + 25 * totals["Red Cards"]
+            if seen:
+                best["source"] = str(best.get("source") or "") + " + estadísticas"
+        except Exception:
+            pass
+
+    if not best:
+        return {"source": "none", "data": {"found": False, "finished": False, "reason": "Resultado no encontrado todavía"}}
+    return {"source": "api", "data": best}
+
+
 HTML = r"""
 <!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Value Studio</title>
@@ -791,14 +998,14 @@ details.league-picker{margin-top:14px;border-top:1px solid #22385e;padding-top:1
 .fixture-card{display:grid;grid-template-columns:74px 1fr auto;gap:12px;align-items:center;background:#0e1d34;border:1px solid #22385e;border-radius:16px;padding:14px;margin:10px 0}.fixture-time{color:#93c5fd;font-weight:900}.fixture-teams{font-weight:900;line-height:1.4}.fixture-score{font-size:24px;font-weight:950;background:#13243f;border-radius:12px;padding:8px 12px;text-align:center}.fixture-meta{color:#93a7c7;font-size:13px}
 .vs-grid{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:center}.vs{width:42px;height:42px;border-radius:50%;background:#14532d;color:#bbf7d0;display:grid;place-items:center;font-weight:950}.big-btn{width:100%;padding:15px;font-size:16px;margin-top:12px}
 .stat-cards{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}.stat-card{background:#0b1930;border:1px solid #22385e;border-radius:15px;padding:14px;line-height:1.55}.stat-card b{font-size:17px}
-.pick-card{background:#0b1930;border:1px solid #22385e;border-radius:15px;padding:14px;margin:10px 0}.pick-head{display:flex;justify-content:space-between;gap:10px}.pick-controls{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;margin-top:11px;align-items:end}.pick-controls label{color:#93a7c7;font-size:12px;font-weight:800}
+.pick-card{background:#0b1930;border:1px solid #22385e;border-radius:15px;padding:14px;margin:10px 0}.control-box{background:#081426;border:1px solid #166534;border-radius:15px;padding:13px;margin-bottom:12px;line-height:1.5}.control-box b{color:#86efac}.breakdown{margin:14px 0}.breakdown details{margin:10px 0}.table-wrap{overflow-x:auto}.table-wrap table{min-width:560px}.profit-chart{width:100%;height:120px;background:#081426;border:1px solid #22385e;border-radius:14px;margin:10px 0}.pick-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.pick-tag{background:#13243f;border:1px solid #2b4166;border-radius:999px;padding:4px 8px;font-size:12px;font-weight:800;color:#cbd8ec}.pick-head{display:flex;justify-content:space-between;gap:10px}.pick-controls{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;margin-top:11px;align-items:end}.pick-controls label{color:#93a7c7;font-size:12px;font-weight:800}
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;border-bottom:1px solid #22385e;text-align:left}.ok{color:#4ade80}.warn{color:#fbbf24}.bad{color:#f87171}
 .bottom-nav{position:fixed;left:0;right:0;bottom:0;z-index:40;display:grid;grid-template-columns:repeat(5,1fr);background:rgba(8,20,38,.97);border-top:1px solid #22385e;padding:7px 6px calc(7px + env(safe-area-inset-bottom))}.bottom-nav button{background:transparent;color:#8fa3c2;padding:7px 2px;font-size:12px;border-radius:11px}.bottom-nav button span{display:block;font-size:20px;line-height:1;margin-bottom:3px}.bottom-nav button.active{background:#12325f;color:#fff}
 .side-nav{display:none}
 @media(max-width:640px){body{padding-left:10px;padding-right:10px}.hero{display:block;padding:20px}.hero .primary{width:100%;margin-top:8px}.kpi-grid{grid-template-columns:repeat(2,1fr)}.action-grid{grid-template-columns:1fr 1fr}.action{min-height:132px;padding:15px}.form-grid{grid-template-columns:1fr 1fr}.preset-row{grid-template-columns:1fr 1fr}.league-actions{grid-template-columns:1fr}.toggle-row{grid-template-columns:1fr}.market-row{grid-template-columns:1fr}.nextgoal{grid-template-columns:repeat(3,1fr)}.vs-grid{grid-template-columns:1fr}.vs{margin:0 auto}.stat-cards{grid-template-columns:1fr}.pick-controls{grid-template-columns:1fr 1fr}.fixture-card{grid-template-columns:58px 1fr auto;padding:12px}.teams{font-size:16px}.odds-box .price{font-size:21px}.screen-head{align-items:flex-start}.brand span{display:none}}
 @media(min-width:920px){body{padding-left:238px;padding-bottom:34px}.bottom-nav{display:none}.side-nav{display:flex;flex-direction:column;gap:7px;position:fixed;left:0;top:0;bottom:0;width:218px;padding:84px 16px 18px;background:#081426;border-right:1px solid #1c2f4f;z-index:20}.side-nav button{text-align:left;background:transparent;color:#9db0cf;padding:13px 14px}.side-nav button.active{background:#12325f;color:#fff}.topbar{margin-left:-224px;padding-left:18px;padding-right:18px}}
 </style></head><body>
-<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 16</div></header>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 17</div></header>
 <nav class="side-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
@@ -891,8 +1098,8 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 </section>
 
 <section id="screen-sistemas" class="screen">
-<div class="screen-head"><div><h2>Sistemas</h2><p>Tus picks y resultados en este móvil.</p></div></div>
-<div class="panel"><div id="picksSummary"></div><div id="picksList"></div>
+<div class="screen-head"><div><h2>Sistemas</h2><p>Control automático: resultados, cierre, CLV y rendimiento.</p></div><button id="controlBtn" class="primary" onclick="autoControlPicks(true)">Actualizar control</button></div>
+<div class="panel"><div id="pickControl"></div><div id="picksSummary"></div><div id="picksBreakdown"></div><div id="picksList"></div>
 <details class="league-picker"><summary>Importar o exportar</summary><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px"><button class="ghost" onclick="exportPicks()">Exportar CSV</button><label class="toggle">Importar CSV <input type="file" accept=".csv,text/csv" onchange="importPicks(this)"></label><button class="danger" onclick="clearPicks()">Borrar registro</button></div></details>
 </div>
 </section>
@@ -915,8 +1122,8 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="action-grid" style="margin-bottom:12px"><button class="action" onclick="showScreen('explorador')"><span class="icon">◉</span><b>Explorador</b><span>Forma, H2H y últimos partidos.</span></button><button class="action" onclick="showScreen('alarmas')"><span class="icon">⚑</span><b>Alarmas</b><span>Avisos cuando aparezca value.</span></button></div>
 <div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
 <div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100" onchange="setBank(this.value)"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
-<div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas principales. 2. Elige hasta 6 partidos. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula forma en casa/fuera, Over 2.5, ambos marcan y, donde la fuente lo trae, córners y tarjetas. 5. Ordena los 3 picks sin 1X2 evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
-<div class="panel"><details><summary>Ajustes y conexiones</summary><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 16: ejecución clara. Cada pick trae cuota mínima para entrar, hora/frescura de la cuota, stake prudente según tu bank, explicación simple y anti-duplicados.</p></details></div>
+<div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas principales. 2. Elige hasta 6 partidos. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula forma en casa/fuera, Over 2.5, ambos marcan y, donde la fuente lo trae, córners y tarjetas. 5. Ordena los 3 picks sin 1X2 evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
+<div class="panel"><details><summary>Ajustes y conexiones</summary><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 17: control automático. Registra los 3 picks, captura cuota de cierre y CLV si abres cerca del inicio, liquida resultados y separa rendimiento por mercado, liga, casa y estado.</p></details></div>
 </section>
 </main>
 <nav class="bottom-nav">
@@ -1413,14 +1620,15 @@ function analyseMarketEvent(ev,item){
       if(modelProb!==null&&fair-modelProb>0.08)score-=Math.min(12,(fair-modelProb-0.08)*80);
       const selection=pair.market==='Ambos marcan'?'Ambos marcan '+label:pair.market==='Hándicap'?'Hándicap '+label:pair.market+' '+label;
       picks.push({
-        id:(ev.id||'')+'|'+pair.key+'|'+side,
+        id:(ev.id||'')+'|'+pair.key+'|'+side,eventId:ev.id||'',
         match:ev.home_team+' - '+ev.away_team,home:ev.home_team,away:ev.away_team,
         league:item?item.league:'',leagueKey:item?item.leagueKey:'',date:ev.commence_time||(item?item.ev.commence_time:''),
-        market:pair.market,marketKey:pair.marketKey,point:pair.point,side,selection,label,fair,modelProb,price:head.price,effectivePrice:head.effective,book:head.book,bookKey:head.key,updated:head.updated||null,
+        market:pair.market,marketKey:pair.marketKey,point:pair.point,side,handicapPoint:pair.marketKey==='spreads'?(side==='A'?pair.point:-pair.point):null,selection,label,fair,modelProb,price:head.price,effectivePrice:head.effective,book:head.book,bookKey:head.key,updated:head.updated||null,
         edge:headEdge,spainEdge,secondSpainEdge,betfairEdge,generalEdge,status,reason,cls,score,
         fairPrice:1/fair,minPrice:minPriceForEdge(fair,headEdge>=0.03?0.02:0.03,head.exchange),correlationGroup:correlationGroup(pair.market),
         secondSpainPrice:secondSpain?secondSpain.price:null,secondSpainBook:secondSpain?secondSpain.book:null,betfairPrice:betfair?betfair.price:null,
-        refBook:pair.book,confidence:pair.confidence,autoStats:item?item.autoStats||null:null
+        refBook:pair.book,confidence:pair.confidence,autoStats:item?item.autoStats||null:null,
+        offersSummary:list.filter(o=>SPAIN_BOOKS.has(o.key)||o.key==='betfair_ex_eu'||priority(o.key)<4).map(o=>({key:o.key,book:o.book,price:o.price,effective:o.effective,updated:o.updated||null}))
       });
     });
   });
@@ -1428,7 +1636,8 @@ function analyseMarketEvent(ev,item){
 }
 function marketPickButton(p,cls){
   const ex=executionInfo(p);
-  return '<button class="'+cls+'" onclick="savePick(this)" data-match="'+esc(p.match)+'" data-league="'+esc(p.league)+'" data-market="'+esc(p.market||'')+'" data-selection="'+esc(p.selection)+'" data-odds="'+p.price+'" data-book="'+esc(p.book)+'" data-fair="'+p.fair+'" data-edge="'+p.edge+'" data-date="'+esc(p.date||'')+'" data-status="'+esc(p.status||'')+'" data-minprice="'+(ex.minPrice||'')+'" data-stake="'+ex.stakeEuros.toFixed(2)+'" data-updated="'+(p.updated||'')+'">Guardar pick</button>';
+  const tracked=isPickTracked(p);
+  return '<button class="'+cls+'" '+(tracked?'disabled ':'')+'onclick="savePick(this)" data-match="'+esc(p.match)+'" data-league="'+esc(p.league)+'" data-leaguekey="'+esc(p.leagueKey||'')+'" data-eventid="'+esc(p.eventId||'')+'" data-home="'+esc(p.home||'')+'" data-away="'+esc(p.away||'')+'" data-market="'+esc(p.market||'')+'" data-marketkey="'+esc(p.marketKey||'')+'" data-point="'+(p.point===null||p.point===undefined?'':p.point)+'" data-side="'+esc(p.side||'')+'" data-handicap="'+(p.handicapPoint===null||p.handicapPoint===undefined?'':p.handicapPoint)+'" data-selection="'+esc(p.selection)+'" data-odds="'+p.price+'" data-book="'+esc(p.book)+'" data-bookkey="'+esc(p.bookKey||'')+'" data-refbook="'+esc(p.refBook||'')+'" data-fair="'+p.fair+'" data-edge="'+p.edge+'" data-date="'+esc(p.date||'')+'" data-status="'+esc(p.status||'')+'" data-minprice="'+(ex.minPrice||'')+'" data-stake="'+ex.stakeEuros.toFixed(2)+'" data-updated="'+(p.updated||'')+'">'+(tracked?'En seguimiento ✓':'Guardar pick')+'</button>';
 }
 function fmtSignedPct(e){return e===null||e===undefined||!isFinite(e)?'—':(e>=0?'+':'')+(e*100).toFixed(1)+'%';}
 function renderMarketValueList(item){
@@ -1634,7 +1843,7 @@ async function generateDailyPicks(auto=false){
   if(!analysed){renderDailyPicks(loadStoredDailyPicks());return;}
   const candidates=selectDailyCandidates(analysed,6);
   if(!candidates.length){
-    const data={version:16,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,picks:[]};
+    const data={version:17,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,picks:[]};
     localStorage.setItem('dailyPicksV12',JSON.stringify(data));renderDailyPicks(data);return;
   }
   const allPicks=[];let checked=0;
@@ -1656,9 +1865,11 @@ async function generateDailyPicks(auto=false){
   }
   lastMeta='3 picks sin 1X2 · '+checked+' partidos comprobados en todos los mercados';
   renderOdds(lastAnalysed,lastMeta);
-  const data={version:16,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,picks:selectTopDailyPicks(allPicks)};
+  const data={version:17,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,picks:selectTopDailyPicks(allPicks)};
+  registerDailyPicks(data.picks);
   localStorage.setItem('dailyPicksV12',JSON.stringify(data));
   renderDailyPicks(data);
+  setTimeout(()=>autoControlPicks(false),700);
   loadStatus(0);
   if(!auto)document.getElementById('dailyPicksPanel')?.scrollIntoView({behavior:'smooth',block:'start'});
   }finally{dailyRunning=false;}
@@ -1666,9 +1877,9 @@ async function generateDailyPicks(auto=false){
 function autoDailyOnOpen(){
   const today=madridDateKey(Date.now());
   const stored=loadStoredDailyPicks();
-  if(stored&&stored.date===today&&stored.version===16)return;
-  if(localStorage.getItem('dailyAutoAttemptV16')===today)return;
-  localStorage.setItem('dailyAutoAttemptV16',today);
+  if(stored&&stored.date===today&&stored.version===17)return;
+  if(localStorage.getItem('dailyAutoAttemptV17')===today)return;
+  localStorage.setItem('dailyAutoAttemptV17',today);
   setTimeout(()=>generateDailyPicks(true),900);
 }
 function renderOdds(analysed,meta){
@@ -1750,6 +1961,7 @@ function showScreen(name){
   document.querySelectorAll('.screen').forEach(el=>el.classList.toggle('active',el.id==='screen-'+name));
   document.querySelectorAll('[data-nav]').forEach(el=>el.classList.toggle('active',el.dataset.nav===name||(name==='explorador'&&el.dataset.nav==='mas')||(name==='alarmas'&&el.dataset.nav==='mas')));
   window.scrollTo({top:0,behavior:'smooth'});
+  if(name==='sistemas')setTimeout(()=>autoControlPicks(false),250);
 }
 function go(id){showScreen(['clasificacion','calculadora','conexiones'].includes(id)?'mas':id);}
 function setScanGroup(group){selectedScanGroup=group;document.querySelectorAll('#scanSegmented button').forEach(b=>b.classList.toggle('active',b.dataset.scan===group));}
@@ -1781,35 +1993,341 @@ function loadPreset(){const name=document.getElementById('presetSelect').value;c
 function deletePreset(){const name=document.getElementById('presetSelect').value;const p=loadPresets();delete p[name];localStorage.setItem('valuePresetsV10',JSON.stringify(p));refreshPresets();}
 function loadPicks(){try{return JSON.parse(localStorage.getItem('valuePicksV10')||'[]');}catch(e){return [];}}
 function storePicks(p){localStorage.setItem('valuePicksV10',JSON.stringify(p));renderPicks();}
+const LEAGUE_KEY_BY_LABEL={'LaLiga':'soccer_spain_la_liga','Segunda':'soccer_spain_segunda_division','Premier League':'soccer_epl','Championship':'soccer_efl_champ','Serie A':'soccer_italy_serie_a','Bundesliga':'soccer_germany_bundesliga','Ligue 1':'soccer_france_ligue_one','Eredivisie':'soccer_netherlands_eredivisie','Primeira Liga':'soccer_portugal_primeira_liga','Champions League':'soccer_uefa_champs_league','Europa League':'soccer_uefa_europa_league','Conference League':'soccer_uefa_europa_conference_league'};
+function pickIdentityKey(p){return [normKey(p&&p.match),normKey(p&&p.selection),String((p&&p.date)||'').slice(0,10)].join('|');}
+function isPickTracked(p){const key=pickIdentityKey(p);return loadPicks().some(x=>pickIdentityKey(x)===key);}
+function pickHomeAway(p){
+  if(p.home&&p.away)return [p.home,p.away];
+  const parts=String(p.match||'').split(' - ');
+  return parts.length>=2?[parts[0],parts.slice(1).join(' - ')]:['',''];
+}
+function pickLeagueKey(p){return p.leagueKey||LEAGUE_KEY_BY_LABEL[p.league]||'';}
+function pickMarket(p){
+  if(p.market)return p.market;
+  const sel=String(p.selection||'');
+  if(sel.startsWith('Ambos marcan'))return 'Ambos marcan';
+  if(sel.startsWith('Hándicap'))return 'Hándicap';
+  if(sel.startsWith('Córners'))return 'Córners';
+  if(sel.startsWith('Tarjetas'))return 'Tarjetas';
+  if(sel.startsWith('Goles'))return 'Goles';
+  return 'Otro';
+}
+function pickPoint(p){
+  if(p.point!==null&&p.point!==undefined&&p.point!==''&&isFinite(Number(p.point)))return Number(p.point);
+  const m=String(p.selection||'').match(/(Over|Under)\s+([0-9]+(?:\.[0-9]+)?)/i);
+  return m?parseFloat(m[2]):null;
+}
+function savedPickFromDaily(p,stake){
+  return {date:p.date||new Date().toISOString(),match:p.match,home:p.home||'',away:p.away||'',league:p.league,leagueKey:p.leagueKey||'',eventId:p.eventId||'',market:p.market||'',marketKey:p.marketKey||'',point:p.point,side:p.side||'',handicapPoint:p.handicapPoint,selection:p.selection,odds:parseFloat(p.price),book:p.book,bookKey:p.bookKey||'',refBook:p.refBook||'',fair:parseFloat(p.fair),edge:parseFloat(p.edge),status:p.status||'',minPrice:parseFloat(p.minPrice)||'',oddsUpdatedAt:p.updated||'',stake:Math.round(stake*100)/100,result:'pendiente',closing:'',closingFair:'',closingBook:'',closingRefBook:'',closingCapturedAt:'',source:'automático',savedAt:new Date().toISOString()};
+}
+function registerDailyPicks(dailyPicks){
+  if(!dailyPicks||!dailyPicks.length)return 0;
+  const picks=loadPicks();let changed=0;
+  dailyPicks.forEach(p=>{
+    const ex=executionInfo(p);
+    if(!(Number(p.edge)>=0.03&&ex.executableBook&&ex.stakeEuros>0))return;
+    const data=savedPickFromDaily(p,ex.stakeEuros);
+    const existing=picks.find(x=>pickIdentityKey(x)===pickIdentityKey(data));
+    if(existing){
+      ['home','away','leagueKey','eventId','market','marketKey','point','side','handicapPoint','bookKey','refBook'].forEach(k=>{if((existing[k]===undefined||existing[k]===''||existing[k]===null)&&data[k]!==undefined&&data[k]!=='')existing[k]=data[k];});
+      if(existing.source==='manual')existing.source='manual+automático';
+      changed++;
+    }else{
+      picks.unshift(data);changed++;
+    }
+  });
+  if(changed){localStorage.setItem('valuePicksV10',JSON.stringify(picks));renderPicks();}
+  return changed;
+}
 function savePick(btn){
   const picks=loadPicks();
-  const day=String(btn.dataset.date||'').slice(0,10);
-  const duplicate=picks.some(p=>p.result==='pendiente'&&p.match===btn.dataset.match&&p.selection===btn.dataset.selection&&String(p.date||'').slice(0,10)===day);
-  if(duplicate){btn.textContent='Ya guardado ✓';btn.disabled=true;return;}
-  const suggested=parseFloat(btn.dataset.stake);
-  picks.unshift({date:btn.dataset.date||new Date().toISOString(),match:btn.dataset.match,league:btn.dataset.league,market:btn.dataset.market||'',selection:btn.dataset.selection,odds:parseFloat(btn.dataset.odds),book:btn.dataset.book,fair:parseFloat(btn.dataset.fair),edge:parseFloat(btn.dataset.edge),status:btn.dataset.status||'',minPrice:parseFloat(btn.dataset.minprice)||'',oddsUpdatedAt:btn.dataset.updated||'',stake:isFinite(suggested)&&suggested>0?suggested:10,result:'pendiente',closing:''});
-  storePicks(picks);btn.textContent='Guardado ✓';btn.disabled=true;
+  const data={date:btn.dataset.date||new Date().toISOString(),match:btn.dataset.match,home:btn.dataset.home||'',away:btn.dataset.away||'',league:btn.dataset.league,leagueKey:btn.dataset.leaguekey||'',eventId:btn.dataset.eventid||'',market:btn.dataset.market||'',marketKey:btn.dataset.marketkey||'',point:btn.dataset.point===''?null:parseFloat(btn.dataset.point),side:btn.dataset.side||'',handicapPoint:btn.dataset.handicap===''?null:parseFloat(btn.dataset.handicap),selection:btn.dataset.selection,odds:parseFloat(btn.dataset.odds),book:btn.dataset.book,bookKey:btn.dataset.bookkey||'',refBook:btn.dataset.refbook||'',fair:parseFloat(btn.dataset.fair),edge:parseFloat(btn.dataset.edge),status:btn.dataset.status||'',minPrice:parseFloat(btn.dataset.minprice)||'',oddsUpdatedAt:btn.dataset.updated||'',stake:parseFloat(btn.dataset.stake)>0?parseFloat(btn.dataset.stake):10,result:'pendiente',closing:'',closingFair:'',closingBook:'',closingRefBook:'',closingCapturedAt:'',source:'manual',savedAt:new Date().toISOString()};
+  if(picks.some(p=>pickIdentityKey(p)===pickIdentityKey(data))){btn.textContent='En seguimiento ✓';btn.disabled=true;return;}
+  picks.unshift(data);
+  storePicks(picks);btn.textContent='En seguimiento ✓';btn.disabled=true;
 }
-function updatePick(i,field,value){const p=loadPicks();if(!p[i])return;p[i][field]=(field==='stake'||field==='odds'||field==='closing')?parseFloat(value):value;storePicks(p);}
+function updatePick(i,field,value){
+  const p=loadPicks();if(!p[i])return;
+  p[i][field]=(field==='stake'||field==='odds'||field==='closing')?parseFloat(value):value;
+  if(field==='result'){p[i].manualResult=true;p[i].autoResult=false;}
+  if(field==='closing'){p[i].closingSource='manual';p[i].closingFair='';p[i].closingCapturedAt=new Date().toISOString();}
+  storePicks(p);
+}
 function deletePick(i){const p=loadPicks();p.splice(i,1);storePicks(p);}
 function clearPicks(){if(confirm('Borrar todo el registro de picks'))storePicks([]);}
-function renderPicks(){
-  const list=document.getElementById('picksList'),sum=document.getElementById('picksSummary');if(!list||!sum)return;
-  const picks=loadPicks();let settled=0,stakeSettled=0,profit=0,wins=0,clvSum=0,clvN=0;
-  picks.forEach(p=>{
-    const stake=parseFloat(p.stake)||0,odds=parseFloat(p.odds)||0;
-    if(p.result==='ganada'){settled++;stakeSettled+=stake;profit+=stake*(odds-1);wins++;}
-    else if(p.result==='perdida'){settled++;stakeSettled+=stake;profit-=stake;}
-    else if(p.result==='nula'){settled++;}
-    const closing=parseFloat(p.closing);if(closing>1&&odds>1){clvSum+=odds/closing-1;clvN++;}
+function pickClv(p){
+  const odds=parseFloat(p.odds),closingFair=parseFloat(p.closingFair),closing=parseFloat(p.closing);
+  if(odds>1&&closingFair>0&&closingFair<1)return odds*closingFair-1;
+  if(odds>1&&closing>1)return odds/closing-1;
+  return null;
+}
+function pickProfit(p){
+  const stake=parseFloat(p.stake)||0,odds=parseFloat(p.odds)||0;
+  if(p.result==='ganada')return stake*(odds-1);
+  if(p.result==='perdida')return -stake;
+  return 0;
+}
+function pickStats(rows){
+  const out={total:rows.length,settled:0,pending:0,wins:0,losses:0,voids:0,stakeSettled:0,profit:0,clvSum:0,clvN:0,clvPositive:0,oddsSum:0,oddsN:0,edgeSum:0,edgeN:0};
+  rows.forEach(p=>{
+    const stake=parseFloat(p.stake)||0,odds=parseFloat(p.odds)||0,clv=pickClv(p),edge=parseFloat(p.edge);
+    if(odds>1){out.oddsSum+=odds;out.oddsN++;}
+    if(isFinite(edge)){out.edgeSum+=edge;out.edgeN++;}
+    if(clv!==null){out.clvSum+=clv;out.clvN++;if(clv>0)out.clvPositive++;}
+    if(p.result==='ganada'){out.settled++;out.wins++;out.stakeSettled+=stake;out.profit+=pickProfit(p);}
+    else if(p.result==='perdida'){out.settled++;out.losses++;out.stakeSettled+=stake;out.profit+=pickProfit(p);}
+    else if(p.result==='nula'){out.settled++;out.voids++;}
+    else out.pending++;
   });
-  const yieldPct=stakeSettled?profit/stakeSettled*100:0;
+  out.hitRate=(out.wins+out.losses)?out.wins/(out.wins+out.losses):null;
+  out.yieldPct=out.stakeSettled?out.profit/out.stakeSettled:null;
+  out.clvAvg=out.clvN?out.clvSum/out.clvN:null;
+  out.clvPositivePct=out.clvN?out.clvPositive/out.clvN:null;
+  out.avgOdds=out.oddsN?out.oddsSum/out.oddsN:null;
+  out.avgEdge=out.edgeN?out.edgeSum/out.edgeN:null;
+  return out;
+}
+function settlePickWithResult(p,r){
+  if(!r||!r.finished)return null;
+  const hg=Number(r.homeGoals),ag=Number(r.awayGoals);
+  if(!isFinite(hg)||!isFinite(ag))return {pendingReason:'Resultado sin marcador completo'};
+  const market=pickMarket(p),point=pickPoint(p),sel=String(p.selection||'');
+  const scoreText=hg+'-'+ag;
+  const overUnder=value=>{
+    if(value===null||value===undefined||!isFinite(Number(value)))return {pendingReason:'Falta el dato de '+market.toLowerCase()+' en la fuente'};
+    if(point===null)return {pendingReason:'No se reconoce la línea del pick'};
+    const isUnder=/Under/i.test(sel)||p.side==='B';
+    if(Number(value)===point)return {result:'nula',scoreText,detail:market+' '+value+' · línea '+point};
+    const won=isUnder?Number(value)<point:Number(value)>point;
+    return {result:won?'ganada':'perdida',scoreText,detail:market+' '+value+' · línea '+point};
+  };
+  if(market==='Goles')return overUnder(hg+ag);
+  if(market==='Ambos marcan'){
+    const yes=hg>0&&ag>0;
+    const pickYes=/Sí|Si|Yes/i.test(sel)&&!/No/i.test(sel);
+    return {result:(yes===pickYes)?'ganada':'perdida',scoreText,detail:yes?'Ambos marcaron':'No marcaron ambos'};
+  }
+  if(market==='Córners')return overUnder(r.corners);
+  if(market==='Tarjetas')return overUnder(point!==null&&point>10?r.cardsPoints:r.cards);
+  if(market==='Hándicap'){
+    let handicap=(p.handicapPoint!==null&&p.handicapPoint!==undefined&&p.handicapPoint!=='')?Number(p.handicapPoint):null;
+    if(handicap===null){
+      const m=sel.match(/([+-][0-9]+(?:\.[0-9]+)?)\s*$/);
+      handicap=m?parseFloat(m[1]):null;
+    }
+    if(handicap===null||!isFinite(handicap))return {pendingReason:'No se reconoce el hándicap'};
+    const teams=pickHomeAway(p);
+    const isAway=p.side==='B'||(teams[1]&&sel.includes(teams[1]));
+    const diff=(isAway?ag-hg:hg-ag)+handicap;
+    if(diff===0)return {result:'nula',scoreText,detail:'Hándicap '+handicap+' · empate en la línea'};
+    return {result:diff>0?'ganada':'perdida',scoreText,detail:'Hándicap '+(handicap>0?'+':'')+handicap};
+  }
+  return {pendingReason:'Mercado no liquidable automáticamente'};
+}
+let controlRunning=false;
+async function autoControlPicks(manual=false){
+  if(controlRunning)return;
+  controlRunning=true;
+  const btn=document.getElementById('controlBtn');
+  if(btn){btn.disabled=true;btn.textContent='Actualizando…';}
+  let closingCaptured=0,settled=0,checked=0;
+  const notes=[];
+  try{
+    const picks=loadPicks(),now=Date.now();
+    const closingGroups=new Map();
+    picks.forEach((p,i)=>{
+      if(p.result!=='pendiente'||!p.eventId||!pickLeagueKey(p))return;
+      const t=Date.parse(p.date||'');
+      if(!isFinite(t))return;
+      const mins=(t-now)/60000;
+      const last=p.closingCapturedAt?Date.parse(p.closingCapturedAt):0;
+      if(mins<=150&&mins>=-20&&(!last||now-last>25*60000)){
+        const key=pickLeagueKey(p)+'|'+p.eventId;
+        if(!closingGroups.has(key))closingGroups.set(key,[]);
+        closingGroups.get(key).push(i);
+      }
+    });
+    for(const [key,indexes] of [...closingGroups.entries()].slice(0,6)){
+      const first=picks[indexes[0]];
+      try{
+        const res=await api('/api/event-markets?league='+encodeURIComponent(pickLeagueKey(first))+'&event='+encodeURIComponent(first.eventId)+'&fresh=1');
+        const analysed=analyseMarketEvent(res.data,{league:first.league,leagueKey:pickLeagueKey(first),ev:res.data,lines:[],model:null});
+        indexes.forEach(i=>{
+          const p=picks[i];
+          const cand=analysed.find(x=>(p.marketKey&&x.marketKey===p.marketKey&&String(x.point)===String(p.point)&&x.side===p.side)||x.selection===p.selection);
+          if(!cand)return;
+          const offer=(cand.offersSummary||[]).find(o=>o.key===p.bookKey);
+          p.closing=offer?offer.price:cand.price;
+          p.closingBook=offer?offer.book:cand.book;
+          p.closingFair=cand.fair;
+          p.closingRefBook=cand.refBook;
+          p.closingCapturedAt=new Date().toISOString();
+          p.closingApprox=Date.parse(p.date)<now||Date.parse(p.date)-now>60*60000;
+          closingCaptured++;
+        });
+      }catch(e){notes.push('cierre: '+e.message);}
+    }
+    const settleGroups=new Map();
+    picks.forEach((p,i)=>{
+      if(p.result!=='pendiente'||p.manualResult)return;
+      const t=Date.parse(p.date||'');
+      const due=isFinite(t)?now>t+2.25*3600000:String(p.date||'').slice(0,10)<madridDateKey(now);
+      if(!due)return;
+      const lastCheck=p.lastResultCheckAt?Date.parse(p.lastResultCheckAt):0;
+      if(!manual&&lastCheck&&now-lastCheck<30*60000)return;
+      const teams=pickHomeAway(p);
+      if(!teams[0]||!teams[1])return;
+      const key=[pickLeagueKey(p),teams[0],teams[1],String(p.date||'').slice(0,10)].join('|');
+      if(!settleGroups.has(key))settleGroups.set(key,[]);
+      settleGroups.get(key).push(i);
+    });
+    for(const indexes of [...settleGroups.values()].slice(0,12)){
+      const first=picks[indexes[0]],teams=pickHomeAway(first);
+      const needsStats=indexes.some(i=>['Córners','Tarjetas'].includes(pickMarket(picks[i])));
+      try{
+        const resultDay=isFinite(Date.parse(first.date||''))?madridDateKey(Date.parse(first.date)):String(first.date||'').slice(0,10);
+        const q='/api/pick-result?league='+encodeURIComponent(pickLeagueKey(first))+'&home='+encodeURIComponent(teams[0])+'&away='+encodeURIComponent(teams[1])+'&date='+encodeURIComponent(resultDay)+'&stats='+(needsStats?1:0);
+        const res=await api(q);
+        checked++;
+        indexes.forEach(i=>{picks[i].lastResultCheckAt=new Date().toISOString();});
+        const r=res.data||{};
+        indexes.forEach(i=>{
+          const p=picks[i];
+          if(!r.found){p.pendingReason='Resultado no encontrado todavía';return;}
+          if(!r.finished){p.pendingReason='Partido aún no finalizado en la fuente';return;}
+          const outcome=settlePickWithResult(p,r);
+          if(outcome&&outcome.result){
+            p.result=outcome.result;
+            p.score=outcome.scoreText;
+            p.resultDetail=outcome.detail||'';
+            p.resultSource=r.source||'';
+            p.autoResult=true;
+            p.settledAt=new Date().toISOString();
+            p.pendingReason='';
+            settled++;
+          }else if(outcome&&outcome.pendingReason){
+            p.pendingReason=outcome.pendingReason;
+            if(r.homeGoals!==undefined&&r.awayGoals!==undefined)p.score=r.homeGoals+'-'+r.awayGoals;
+          }
+        });
+      }catch(e){notes.push('resultado: '+e.message);}
+    }
+    localStorage.setItem('valuePicksV10',JSON.stringify(picks));
+    let message='';
+    if(closingCaptured||settled||checked){
+      message='Control actualizado: '+closingCaptured+' cierre(s) capturado(s), '+checked+' partido(s) comprobado(s), '+settled+' pick(s) liquidado(s).';
+    }else{
+      message='Nada pendiente de actualizar ahora. El cierre se captura si abres la app en las 2,5 horas previas al partido; el resultado se liquida solo tras el final.';
+    }
+    if(notes.length)message+=' Avisos: '+notes.slice(0,2).join(' · ');
+    localStorage.setItem('pickControlLastV17',JSON.stringify({at:new Date().toISOString(),message}));
+    renderPicks();
+  }catch(e){
+    localStorage.setItem('pickControlLastV17',JSON.stringify({at:new Date().toISOString(),message:'No se pudo actualizar el control: '+e.message}));
+    renderPicks();
+  }finally{
+    controlRunning=false;
+    if(btn){btn.disabled=false;btn.textContent='Actualizar control';}
+  }
+}
+function breakdownTable(title,picks,keyFn,open=false){
+  const groups=new Map();
+  picks.forEach(p=>{
+    const key=keyFn(p)||'Sin dato';
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(p);
+  });
+  const rows=[...groups.entries()].map(([name,rows])=>({name,stats:pickStats(rows)}))
+    .filter(x=>x.stats.settled||x.stats.clvN)
+    .sort((a,b)=>b.stats.settled-a.stats.settled||((b.stats.yieldPct??-9)-(a.stats.yieldPct??-9)));
+  if(!rows.length)return '';
+  const body=rows.map(x=>{
+    const st=x.stats;
+    return '<tr><td><b>'+esc(x.name)+'</b></td><td>'+st.settled+'/'+st.total+'</td><td>'+(st.hitRate===null?'—':pctFmt(st.hitRate))+'</td><td class="'+(st.profit>=0?'ok':'bad')+'">'+fmtEuro(st.profit)+'</td><td class="'+((st.yieldPct||0)>=0?'ok':'bad')+'">'+(st.yieldPct===null?'—':fmtSignedPct(st.yieldPct))+'</td><td class="'+((st.clvAvg||0)>=0?'ok':'bad')+'">'+(st.clvAvg===null?'—':fmtSignedPct(st.clvAvg))+'</td></tr>';
+  }).join('');
+  return '<details class="league-picker" '+(open?'open':'')+'><summary>'+esc(title)+'</summary><div class="table-wrap"><table><tr><th>Grupo</th><th>Liquidados</th><th>Aciertos</th><th>Beneficio</th><th>Yield</th><th>CLV</th></tr>'+body+'</table></div></details>';
+}
+function profitChart(picks){
+  const settled=picks.filter(p=>['ganada','perdida','nula'].includes(p.result)).slice().sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+  if(settled.length<2)return '';
+  let acc=0;const values=[0];
+  settled.forEach(p=>{acc+=pickProfit(p);values.push(acc);});
+  const min=Math.min(...values,0),max=Math.max(...values,0),range=(max-min)||1;
+  const points=values.map((v,i)=>{
+    const x=10+(i/(values.length-1))*680;
+    const y=105-((v-min)/range)*90;
+    return x.toFixed(1)+','+y.toFixed(1);
+  }).join(' ');
+  const zeroY=105-((0-min)/range)*90;
+  return '<h3>Evolución del beneficio</h3><svg class="profit-chart" viewBox="0 0 700 120" preserveAspectRatio="none" role="img" aria-label="Evolución del beneficio"><line x1="10" y1="'+zeroY+'" x2="690" y2="'+zeroY+'" stroke="#475569" stroke-width="1"/><polyline points="'+points+'" fill="none" stroke="'+(acc>=0?'#22c55e':'#f87171')+'" stroke-width="4" stroke-linejoin="round" stroke-linecap="round"/></svg><div class="muted">Beneficio acumulado: <b>'+fmtEuro(acc)+'</b> en '+settled.length+' picks liquidados.</div>';
+}
+function controlDiagnosis(picks,st){
+  if(!picks.length)return 'Los 3 picks diarios con value se registrarán solos aquí. También puedes guardar picks manualmente.';
+  if(st.settled<10)return 'Muestra todavía pequeña: '+st.settled+' picks liquidados. No saques conclusiones hasta tener al menos 30, y mejor 100.';
+  const parts=[];
+  if(st.clvN>=10)parts.push(st.clvAvg>0?'CLV positivo: normalmente coges mejor cuota que el cierre, buena señal.':'CLV negativo: el cierre suele ser mejor que tu cuota, mala señal aunque haya rachas verdes.');
+  if(st.yieldPct!==null)parts.push('Yield actual '+fmtSignedPct(st.yieldPct)+' con '+st.settled+' liquidados.');
+  const byMarket=new Map();
+  picks.forEach(p=>{const k=pickMarket(p);if(!byMarket.has(k))byMarket.set(k,[]);byMarket.get(k).push(p);});
+  const marketRows=[...byMarket.entries()].map(([name,rows])=>({name,stats:pickStats(rows)})).filter(x=>x.stats.settled>=10&&x.stats.yieldPct!==null).sort((a,b)=>b.stats.yieldPct-a.stats.yieldPct);
+  if(marketRows.length>=2)parts.push('Mejor mercado con muestra: '+marketRows[0].name+' ('+fmtSignedPct(marketRows[0].stats.yieldPct)+'). Peor: '+marketRows[marketRows.length-1].name+' ('+fmtSignedPct(marketRows[marketRows.length-1].stats.yieldPct)+').');
+  return parts.join(' ');
+}
+function renderPicks(){
+  const list=document.getElementById('picksList'),sum=document.getElementById('picksSummary'),control=document.getElementById('pickControl'),breakdown=document.getElementById('picksBreakdown');
+  if(!list||!sum)return;
+  const picks=loadPicks(),st=pickStats(picks);
   const homePicks=document.getElementById('homePicks');if(homePicks)homePicks.textContent=picks.length;
-  sum.innerHTML='<div class="kpi-grid"><div class="kpi"><b>'+picks.length+'</b><span>Picks</span></div><div class="kpi"><b>'+(settled?Math.round(wins/Math.max(1,settled)*100):0)+'%</b><span>Aciertos</span></div><div class="kpi '+(profit>=0?'green':'amber')+'"><b>'+profit.toFixed(2)+' €</b><span>Beneficio</span></div><div class="kpi"><b>'+yieldPct.toFixed(1)+'%</b><span>Yield'+(clvN?' · CLV '+(clvSum/clvN*100).toFixed(1)+'%':'')+'</span></div></div>';
-  list.innerHTML=picks.length?picks.map((p,i)=>'<div class="pick-card"><div class="pick-head"><div><b>'+esc(p.match)+'</b><div class="muted">'+esc(p.league||'')+'</div></div><span class="badge '+(p.result==='ganada'?'value':p.result==='perdida'?'review':'')+'">'+esc(p.result)+'</span></div><div style="margin-top:8px"><b>'+esc(p.selection)+'</b> · cuota '+esc(p.odds)+(p.minPrice?' · mínima '+esc(p.minPrice):'')+' · '+esc(p.book||'')+'</div><div class="pick-controls"><label>Stake €<input type="number" value="'+esc(p.stake)+'" onchange="updatePick('+i+',\'stake\',this.value)"></label><label>Resultado<select onchange="updatePick('+i+',\'result\',this.value)">'+['pendiente','ganada','perdida','nula'].map(r=>'<option '+(p.result===r?'selected':'')+'>'+r+'</option>').join('')+'</select></label><label>Cuota cierre<input type="number" step="0.01" value="'+esc(p.closing||'')+'" onchange="updatePick('+i+',\'closing\',this.value)"></label><button class="danger" onclick="deletePick('+i+')">Borrar</button></div></div>').join(''):'<div class="empty"><b>Sin picks guardados</b>En Prepartido, pulsa Guardar pick en una cuota verde o ámbar.</div>';
+  let lastControl=null;
+  try{lastControl=JSON.parse(localStorage.getItem('pickControlLastV17')||'null');}catch(e){}
+  if(control){
+    control.innerHTML='<div class="control-box"><b>Control automático V17</b><br>'
+      +(lastControl?esc(lastControl.message)+'<br><span class="muted">Última revisión: '+esc(new Date(lastControl.at).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}))+'</span>':'Al abrir la app reviso cierres cercanos y resultados terminados.')
+      +'<br><span class="muted">Pendientes: '+st.pending+' · liquidados: '+st.settled+' · con CLV: '+st.clvN+' · los automáticos usan el stake sugerido como seguimiento</span></div>';
+  }
+  sum.innerHTML='<div class="kpi-grid">'
+    +'<div class="kpi"><b>'+picks.length+'</b><span>Picks · '+st.pending+' pendientes</span></div>'
+    +'<div class="kpi"><b>'+(st.hitRate===null?'—':pctFmt(st.hitRate))+'</b><span>Aciertos</span></div>'
+    +'<div class="kpi '+(st.profit>=0?'green':'amber')+'"><b>'+fmtEuro(st.profit)+'</b><span>Beneficio</span></div>'
+    +'<div class="kpi"><b>'+(st.yieldPct===null?'—':fmtSignedPct(st.yieldPct))+'</b><span>Yield</span></div>'
+    +'<div class="kpi '+(st.clvAvg!==null&&st.clvAvg>=0?'green':'amber')+'"><b>'+(st.clvAvg===null?'—':fmtSignedPct(st.clvAvg))+'</b><span>CLV medio</span></div>'
+    +'<div class="kpi"><b>'+(st.clvPositivePct===null?'—':pctFmt(st.clvPositivePct))+'</b><span>CLV positivo</span></div>'
+    +'<div class="kpi"><b>'+(st.avgOdds===null?'—':fmtOdds(st.avgOdds))+'</b><span>Cuota media</span></div>'
+    +'<div class="kpi"><b>'+(st.avgEdge===null?'—':fmtSignedPct(st.avgEdge))+'</b><span>Value medio</span></div></div>';
+  if(breakdown){
+    breakdown.innerHTML='<div class="breakdown"><p class="detail-note">'+esc(controlDiagnosis(picks,st))+'</p>'
+      +profitChart(picks)
+      +breakdownTable('Rendimiento por mercado',picks,p=>pickMarket(p),true)
+      +breakdownTable('Rendimiento por liga',picks,p=>p.league||'Sin liga')
+      +breakdownTable('Rendimiento por casa',picks,p=>p.book||'Sin casa')
+      +breakdownTable('Rendimiento por estado',picks,p=>p.status||'Sin estado')
+      +breakdownTable('Rendimiento por origen',picks,p=>p.source||'manual')
+      +'</div>';
+  }
+  list.innerHTML=picks.length?picks.map((p,i)=>{
+    const clv=pickClv(p),profit=pickProfit(p);
+    const tags=[
+      p.source||'manual',
+      p.status||'',
+      p.autoResult?'liquidado solo':'',
+      p.score?'marcador '+p.score:'',
+      p.resultDetail||'',
+      p.closing?'cierre '+fmtOdds(parseFloat(p.closing))+(p.closingApprox?' aprox.':'')+(p.closingCapturedAt?' · '+new Date(p.closingCapturedAt).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'}):''):'',
+      clv!==null?'CLV '+fmtSignedPct(clv):'',
+      ['ganada','perdida'].includes(p.result)?'beneficio '+fmtEuro(profit):'',
+      p.result==='pendiente'&&p.pendingReason?p.pendingReason:''
+    ].filter(Boolean).map(x=>'<span class="pick-tag">'+esc(x)+'</span>').join('');
+    return '<div class="pick-card"><div class="pick-head"><div><b>'+esc(p.match)+'</b><div class="muted">'+esc(p.league||'')+(p.date?' · '+esc(new Date(p.date).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})):'')+'</div></div><span class="badge '+(p.result==='ganada'?'value':p.result==='perdida'?'review':'')+'">'+esc(p.result)+'</span></div>'
+      +'<div style="margin-top:8px"><b>'+esc(p.selection)+'</b> · cuota '+esc(p.odds)+(p.minPrice?' · mínima '+esc(p.minPrice):'')+' · '+esc(p.book||'')+'</div>'
+      +(tags?'<div class="pick-tags">'+tags+'</div>':'')
+      +'<div class="pick-controls"><label>Stake €<input type="number" step="0.01" value="'+esc(p.stake)+'" onchange="updatePick('+i+',\'stake\',this.value)"></label><label>Resultado<select onchange="updatePick('+i+',\'result\',this.value)">'+['pendiente','ganada','perdida','nula'].map(r=>'<option '+(p.result===r?'selected':'')+'>'+r+'</option>').join('')+'</select></label><label>Cuota cierre<input type="number" step="0.01" value="'+esc(p.closing||'')+'" onchange="updatePick('+i+',\'closing\',this.value)"></label><button class="danger" onclick="deletePick('+i+')">Borrar</button></div></div>';
+  }).join(''):'<div class="empty"><b>Sin picks en seguimiento</b>Los 3 picks diarios con value se guardarán solos. También puedes guardar uno manualmente en Prepartido.</div>';
 }
 function exportPicks(){
-  const rows=[['fecha','partido','liga','mercado','seleccion','cuota','cuota_minima','casa','stake','resultado','cuota_cierre']].concat(loadPicks().map(p=>[p.date,p.match,p.league,p.market||'',p.selection,p.odds,p.minPrice||'',p.book,p.stake,p.result,p.closing]));
+  const rows=[['fecha','partido','liga','mercado','seleccion','cuota','cuota_minima','casa','stake','resultado','cuota_cierre','clv','marcador','origen','estado_pick']].concat(loadPicks().map(p=>{
+    const clv=pickClv(p);
+    return [p.date,p.match,p.league,pickMarket(p),p.selection,p.odds,p.minPrice||'',p.book,p.stake,p.result,p.closing||'',clv===null?'':(clv*100).toFixed(2)+'%',p.score||'',p.source||'manual',p.status||''];
+  }));
   const csv=rows.map(r=>r.map(x=>'"'+String(x??'').replace(/"/g,'""')+'"').join(';')).join('\n');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='picks.csv';a.click();URL.revokeObjectURL(a.href);
 }
@@ -1820,8 +2338,14 @@ async function importPicks(input){
   const start=/fecha|partido|seleccion/i.test(lines[0])?1:0;
   const imported=lines.slice(start).map(line=>{
     const c=line.split(delim).map(x=>x.trim().replace(/^"|"$/g,''));
-    const v16=/mercado/i.test(lines[0]||'');
-    return v16?{date:c[0]||'',match:c[1]||'',league:c[2]||'',market:c[3]||'',selection:c[4]||'',odds:parseFloat(String(c[5]||'').replace(',','.')),minPrice:parseFloat(String(c[6]||'').replace(',','.'))||'',book:c[7]||'',stake:parseFloat(String(c[8]||'10').replace(',','.'))||10,result:(c[9]||'pendiente').toLowerCase(),closing:parseFloat(String(c[10]||'').replace(',','.'))||''}:{date:c[0]||'',match:c[1]||'',league:c[2]||'',selection:c[3]||'',odds:parseFloat(String(c[4]||'').replace(',','.')),book:c[5]||'',stake:parseFloat(String(c[6]||'10').replace(',','.'))||10,result:(c[7]||'pendiente').toLowerCase(),closing:parseFloat(String(c[8]||'').replace(',','.'))||''};
+    const header=lines[0]||'';
+    if(/marcador|origen/i.test(header)){
+      return {date:c[0]||'',match:c[1]||'',league:c[2]||'',market:c[3]||'',selection:c[4]||'',odds:parseFloat(String(c[5]||'').replace(',','.')),minPrice:parseFloat(String(c[6]||'').replace(',','.'))||'',book:c[7]||'',stake:parseFloat(String(c[8]||'10').replace(',','.'))||10,result:(c[9]||'pendiente').toLowerCase(),closing:parseFloat(String(c[10]||'').replace(',','.'))||'',score:c[12]||'',source:c[13]||'manual',status:c[14]||''};
+    }
+    if(/mercado/i.test(header)){
+      return {date:c[0]||'',match:c[1]||'',league:c[2]||'',market:c[3]||'',selection:c[4]||'',odds:parseFloat(String(c[5]||'').replace(',','.')),minPrice:parseFloat(String(c[6]||'').replace(',','.'))||'',book:c[7]||'',stake:parseFloat(String(c[8]||'10').replace(',','.'))||10,result:(c[9]||'pendiente').toLowerCase(),closing:parseFloat(String(c[10]||'').replace(',','.'))||'',source:'manual'};
+    }
+    return {date:c[0]||'',match:c[1]||'',league:c[2]||'',selection:c[3]||'',odds:parseFloat(String(c[4]||'').replace(',','.')),book:c[5]||'',stake:parseFloat(String(c[6]||'10').replace(',','.'))||10,result:(c[7]||'pendiente').toLowerCase(),closing:parseFloat(String(c[8]||'').replace(',','.'))||'',source:'manual'};
   }).filter(p=>p.match&&p.odds>1);
   storePicks(imported.concat(loadPicks()));alert('Importados '+imported.length+' picks');
 }
@@ -1940,7 +2464,7 @@ document.getElementById('autoLive').addEventListener('change',e=>{
   if(timer) clearInterval(timer);
   if(e.target.checked){loadLive();timer=setInterval(loadLive,300000);}
 });
-document.getElementById('bank').value=getBank();refreshPresets();renderPicks();renderDailyPicks(loadStoredDailyPicks());showScreen('inicio');loadStatus(0);autoDailyOnOpen();
+document.getElementById('bank').value=getBank();refreshPresets();renderPicks();renderDailyPicks(loadStoredDailyPicks());showScreen('inicio');loadStatus(0);autoDailyOnOpen();setTimeout(()=>autoControlPicks(false),3500);
 </script></body></html>
 """
 
