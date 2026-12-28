@@ -268,7 +268,7 @@ body{font-family:system-ui,sans-serif;background:#0b1220;color:#e8eefc;margin:0;
 h1{font-size:24px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
 .card{background:#131c30;border:1px solid #26365c;border-radius:14px;padding:14px;margin:12px 0}
 button,select,input{background:#1d2a47;color:#fff;border:1px solid #38507f;border-radius:9px;padding:9px;margin:4px}
-button{cursor:pointer;background:#2563eb;border:0}.ok{color:#4ade80}.bad{color:#f87171}.muted{color:#9fb0d0}
+button{cursor:pointer;background:#2563eb;border:0}.ok{color:#4ade80}.warn{color:#fbbf24}.bad{color:#f87171}.muted{color:#9fb0d0}
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:7px;border-bottom:1px solid #26365c;text-align:left}
 </style></head><body>
 <h1>Panel Value Bets</h1>
@@ -334,38 +334,64 @@ async function loadOdds(){
   const el=document.getElementById('odds');el.textContent='Cargando…';
   try{
     const res=await api('/api/odds?league='+document.getElementById('league').value);
+    const spainLikely=new Set(['sport888','betfair_ex_eu','williamhill']);
     const analysed=(res.data||[]).map(ev=>{
-      const best={}; const books=[];
+      const offers={}; const books=[];
       (ev.bookmakers||[]).forEach(b=>{
         const m=(b.markets||[]).find(x=>x.key==='h2h');
         if(!m||!m.outcomes||m.outcomes.length<2) return;
         const prices={};
+        const updated=b.last_update?Date.parse(b.last_update):null;
         m.outcomes.forEach(o=>{
           prices[o.name]=o.price;
-          if(!best[o.name]||o.price>best[o.name].price) best[o.name]={price:o.price,book:b.title};
+          const exchange=(b.key==='betfair_ex_eu'||b.key==='matchbook');
+          const effective=exchange?1+(o.price-1)*0.95:o.price;
+          if(!offers[o.name]) offers[o.name]=[];
+          offers[o.name].push({price:o.price,effective,book:b.title,key:b.key,exchange,updated});
         });
         const over=Object.values(prices).reduce((a,p)=>a+1/p,0);
-        books.push({key:b.key,title:b.title,prices,over});
+        books.push({key:b.key,title:b.title,prices,over,updated});
       });
+      Object.values(offers).forEach(list=>list.sort((a,b)=>b.effective-a.effective));
       const ref=books.find(b=>b.key==='pinnacle')||books.find(b=>b.key==='betfair_ex_eu')||books.find(b=>b.key==='matchbook')||books.slice().sort((a,b)=>a.over-b.over)[0];
-      const lines=Object.entries(best).map(([name,v])=>{
-        let fair=null,edge=null;
-        if(ref&&ref.prices[name]){fair=(1/ref.prices[name])/ref.over;edge=fair*v.price-1;}
-        return {name,price:v.price,book:v.book,fair,edge};
-      }).sort((a,b)=>(b.edge??-9)-(a.edge??-9));
-      return {ev,lines,ref,maxEdge:Math.max(...lines.map(x=>x.edge??-9))};
-    }).sort((a,b)=>b.maxEdge-a.maxEdge);
+      const newest=Math.max(...books.map(b=>b.updated||0),0);
+      const lines=Object.entries(offers).map(([name,list])=>{
+        const v=list[0], second=list[1]||null;
+        let fair=null,edge=null,secondEdge=null,refPrice=null;
+        if(ref&&ref.prices[name]){
+          refPrice=ref.prices[name];
+          fair=(1/refPrice)/ref.over;
+          edge=fair*v.effective-1;
+          if(second) secondEdge=fair*second.effective-1;
+        }
+        const stale=!!(v.updated&&newest&&newest-v.updated>3*3600*1000);
+        let status='',reason='',cls='muted',score=(edge===null?-9:edge);
+        if(edge!==null&&edge>=0.03){
+          if(spainLikely.has(v.key)&&edge<=0.12&&secondEdge!==null&&secondEdge>=0.03&&!stale){
+            status='VALUE confirmado';cls='ok';score=edge;
+          }else{
+            status='REVISAR';cls='warn';score=0.02+Math.min(edge,0.12)/10;
+            reason=!spainLikely.has(v.key)?'casa no española':(stale?'cuota antigua':(edge>0.12?'edge demasiado alto':'sin confirmación de otra casa'));
+          }
+        }else if(edge!==null&&edge>=0.015){cls='';}
+        return {name,v,second,fair,edge,secondEdge,refPrice,status,reason,cls,score};
+      }).sort((a,b)=>b.score-a.score);
+      return {ev,lines,ref,maxScore:Math.max(...lines.map(x=>x.score),-9)};
+    }).sort((a,b)=>b.maxScore-a.maxScore);
     const rows=analysed.map(({ev,lines,ref})=>{
       const when=ev.commence_time?new Date(ev.commence_time).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
       const txt=lines.map(x=>{
         const label=x.name==='Draw'?'Empate':x.name;
         const edgeTxt=x.edge===null?'':' · justa '+(x.fair*100).toFixed(1)+'% · edge '+(x.edge>=0?'+':'')+(x.edge*100).toFixed(1)+'%';
-        const cls=x.edge>=0.03?'ok':(x.edge>=0.015?'':'muted');
-        return '<div class="'+cls+'">'+esc(label)+': <b>'+x.price+'</b> ('+esc(x.book)+')'+edgeTxt+(x.edge>=0.03?' · VALUE':'')+'</div>';
+        const statusTxt=x.status?' · '+x.status+(x.reason?': '+x.reason:''):'';
+        const secondTxt=x.second?'2ª mejor: '+x.second.price+' ('+esc(x.second.book)+')'+(x.secondEdge===null?'':' · edge '+(x.secondEdge>=0?'+':'')+(x.secondEdge*100).toFixed(1)+'%'):'Sin segunda casa';
+        const refTxt=x.refPrice?' · referencia: '+x.refPrice:'';
+        const commissionTxt=x.v.exchange?' · edge tras comisión aprox.':'';
+        return '<div class="'+x.cls+'">'+esc(label)+': <b>'+x.v.price+'</b> ('+esc(x.v.book)+')'+edgeTxt+statusTxt+'<br><span class="muted">'+secondTxt+refTxt+commissionTxt+'</span></div>';
       }).join('');
       return '<tr><td>'+esc(when)+'<br><b>'+esc(ev.home_team)+' - '+esc(ev.away_team)+'</b>'+(ref?'<br><span class="muted">Referencia: '+esc(ref.title)+'</span>':'')+'</td><td>'+txt+'</td></tr>';
     }).join('');
-    el.innerHTML='<p class="muted">Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s · ordenado por mayor edge. Verde: edge de 3% o más.</p><table>'+rows+'</table>';
+    el.innerHTML='<p class="muted">Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s. Verde: VALUE confirmado, edge 3-12%, segunda casa también 3% o más y casa probablemente disponible en España. Ámbar: REVISAR, posible cuota rara, antigua o no disponible en España.</p><table>'+rows+'</table>';
   }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
 }
 async function loadStandings(){
