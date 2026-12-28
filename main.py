@@ -1,13 +1,22 @@
 
-import os, json, sqlite3, time, datetime, csv, io, re, unicodedata, difflib, html
+import os, json, sqlite3, time, datetime, csv, io, re, unicodedata, difflib, html, base64, hashlib, hmac, secrets
+from urllib.parse import urlencode, urlparse, quote
 from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 import httpx
 
 app = FastAPI(title="Panel Value Bets")
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")
 DB_PATH = os.getenv("DB_PATH", "data.db")
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
+STATSHUB_MCP_URL = os.getenv("STATSHUB_MCP_URL", "https://www.statshub.com/mcp").rstrip("/")
+STATSHUB_OAUTH_REDIRECT_URI = os.getenv("STATSHUB_OAUTH_REDIRECT_URI", "")
+STATSHUB_MCP_ACCESS_TOKEN = os.getenv("STATSHUB_MCP_ACCESS_TOKEN", "")
+STATSHUB_MCP_REFRESH_TOKEN = os.getenv("STATSHUB_MCP_REFRESH_TOKEN", "")
+STATSHUB_OAUTH_CLIENT_ID = os.getenv("STATSHUB_OAUTH_CLIENT_ID", "")
+STATSHUB_OAUTH_CLIENT_SECRET = os.getenv("STATSHUB_OAUTH_CLIENT_SECRET", "")
+STATSHUB_TOKEN_ENCRYPTION_KEY = os.getenv("STATSHUB_TOKEN_ENCRYPTION_KEY", "")
 KEYS = {
     "apiFootball": os.getenv("API_FOOTBALL_KEY", ""),
     "oddsApi": os.getenv("ODDS_API_KEY", ""),
@@ -17,7 +26,7 @@ KEYS = {
     "footballOdds": os.getenv("FOOTBALL_ODDS_API_KEY", "demo"),
 }
 # Topes locales prudentes para planes gratuitos.
-CAPS = {"apiFootball": 90, "oddsApi": 450, "footballData": 500, "oddsPapi": 220, "sportmonks": 500, "footballOdds": 400}
+CAPS = {"apiFootball": 90, "oddsApi": 450, "footballData": 500, "oddsPapi": 220, "sportmonks": 500, "footballOdds": 400, "statshubMcp": 280}
 MONTHLY = {"oddsApi", "oddsPapi"}
 LEAGUES = {
     'soccer_spain_la_liga': 'LaLiga',
@@ -109,6 +118,7 @@ def db():
     conn = sqlite3.connect(DB_PATH)
     conn.execute("CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, payload TEXT, updated REAL)")
     conn.execute("CREATE TABLE IF NOT EXISTS usage (provider TEXT, period TEXT, count INTEGER, PRIMARY KEY(provider, period))")
+    conn.execute("CREATE TABLE IF NOT EXISTS oauth_tokens (provider TEXT PRIMARY KEY, payload TEXT, updated REAL)")
     return conn
 
 def period_for(provider):
@@ -231,6 +241,13 @@ async def status(request: Request, test: int = 0):
             except HTTPException as e:
                 item["test"] = e.detail
         out[provider] = item
+    try:
+        out["statshubMcp"] = await statshub_mcp_status(test)
+    except Exception as e:
+        out["statshubMcp"] = {"configured": False, "connected": False, "source": "none",
+                              "usage": usage_count("statshubMcp"), "cap": CAPS["statshubMcp"],
+                              "period": period_for("statshubMcp"), "hasRefreshToken": False,
+                              "expiresAt": None, "test": str(e)[:220] if test else None}
     return out
 
 @app.get("/api/fixtures")
@@ -932,14 +949,15 @@ async def auto_stats(request: Request, league: str, home: str, away: str):
     except Exception:
         pass
     try:
-        home_statshub = await statshub_team_stats(home, "home")
-        away_statshub = await statshub_team_stats(away, "away")
+        league_label = LEAGUES.get(league, league)
+        home_statshub = await statshub_team_stats(home, "home", league_label)
+        away_statshub = await statshub_team_stats(away, "away", league_label)
         if home_statshub:
             home_out = _merge_statshub_team(home_out, home_statshub)
         if away_statshub:
             away_out = _merge_statshub_team(away_out, away_statshub)
         if home_statshub or away_statshub:
-            sources.append("estadísticas StatsHub")
+            sources.append("estadísticas StatsHub MCP" if "MCP" in str((home_statshub or {}).get("source") or (away_statshub or {}).get("source") or "") else "estadísticas StatsHub")
     except Exception:
         pass
     if not home_out and not away_out:
@@ -1108,7 +1126,7 @@ async def sofascore_context(home, away, day):
     for offset in (0, -1, 1):
         event_day = (base_day + datetime.timedelta(days=offset)).isoformat()
         data = await _sofascore_json("/api/v1/sport/football/scheduled-events/" + event_day,
-                                     "sofascore-events:v21:" + event_day, 6 * 3600)
+                                     "sofascore-events:v22:" + event_day, 6 * 3600)
         rows = (data or {}).get("events") or []
         best, best_score = None, 0.0
         for row in rows:
@@ -1131,7 +1149,7 @@ async def sofascore_context(home, away, day):
     except Exception:
         pass
     data = await _sofascore_json("/api/v1/event/" + str(event_id) + "/lineups",
-                                 "sofascore-lineups:v21:" + str(event_id), ttl)
+                                 "sofascore-lineups:v22:" + str(event_id), ttl)
     referee = event.get("referee") or {}
     result = {"eventId": event_id, "referee": referee.get("name") if isinstance(referee, dict) else None,
               "lineups": None, "injuries": None, "sources": []}
@@ -1263,26 +1281,44 @@ def _statshub_metric_from_key(key):
     if nkey in _STATSHUB_ALIASES:
         return _STATSHUB_ALIASES[nkey], "for"
     suffixes = [
+        ("againstpergame", "against"), ("concededpergame", "against"),
+        ("againstaverage", "against"), ("opponentaverage", "against"),
         ("against", "against"), ("conceded", "against"), ("allowed", "against"),
+        ("pergame", "for"), ("average", "for"), ("avg", "for"), ("mean", "for"),
         ("for", "for"), ("scored", "for"), ("won", "for"),
-        ("pergame", "for"), ("average", "for"), ("avg", "for"),
         ("total", "total"), ("overall", "total"),
     ]
-    for suffix, field in suffixes:
-        if nkey.endswith(suffix) and nkey[:-len(suffix)] in _STATSHUB_ALIASES:
-            return _STATSHUB_ALIASES[nkey[:-len(suffix)]], field
+    # Dos pasadas: cornersAgainstPerGame -> cornersAgainst -> corners.
+    current, field = nkey, "for"
+    for _ in range(3):
+        matched = False
+        for suffix, suffix_field in suffixes:
+            if current.endswith(suffix) and len(current) > len(suffix):
+                base = current[:-len(suffix)]
+                if suffix_field in {"against", "total"}:
+                    field = suffix_field
+                if base in _STATSHUB_ALIASES:
+                    return _STATSHUB_ALIASES[base], field
+                current, matched = base, True
+                break
+        if not matched:
+            break
     for prefix in ("avg", "average", "total"):
         if nkey.startswith(prefix) and nkey[len(prefix):] in _STATSHUB_ALIASES:
             return _STATSHUB_ALIASES[nkey[len(prefix):]], "total" if prefix == "total" else "for"
     return None, None
 
-def _statshub_parse_team_stats(text, team, venue, url=None):
+def _statshub_parse_team_stats(text, team, venue, url=None, source="StatsHub"):
     raw = html.unescape(text or "").replace("\\/", "/").replace("\\u0026", "&").replace("&quot;", '"')
     blobs = _statshub_json_blobs(raw)
     matches = None
     match = re.search(r"\bM\s*(\d{1,2})\s*,\s*W\s*\d+\s*,\s*D\s*\d+\s*,\s*L\s*\d+", raw)
     if match:
         matches = int(match.group(1))
+    if matches is None:
+        match = re.search(r"\b(?:matches(?: played)?|played|games(?: played)?)\D{0,12}(\d{1,2})\b", raw, re.I)
+        if match:
+            matches = int(match.group(1))
 
     def find_matches(node, path=""):
         nonlocal matches
@@ -1351,10 +1387,10 @@ def _statshub_parse_team_stats(text, team, venue, url=None):
             return
         for key, value in node.items():
             nkey = _norm_stat_key(key)
-            if nkey in {"for", "scored", "won", "value", "average", "avg", "pergame", "mean"}:
-                add(metric, "for", value, score)
-            elif nkey in {"against", "conceded", "allowed"}:
-                add(metric, "against", value, score)
+            if nkey in {"for", "scored", "won", "value", "average", "avg", "pergame", "mean", "forpergame", "averagefor"}:
+                add(metric, "for", value, score + (0.4 if "pergame" in nkey or "average" in nkey or nkey == "mean" else 0))
+            elif nkey in {"against", "conceded", "allowed", "againstpergame", "againstaverage", "opponentaverage", "concededpergame"}:
+                add(metric, "against", value, score + (0.4 if "pergame" in nkey or "average" in nkey else 0))
             elif nkey in {"total", "overall"}:
                 add(metric, "total", value, score)
             elif nkey == venue:
@@ -1443,22 +1479,28 @@ def _statshub_parse_team_stats(text, team, venue, url=None):
             values["total"] = round(values["for"] + values["against"], 3)
     if not metrics:
         return None
-    return {"source": "StatsHub", "url": url, "team": team, "venue": venue, "n": matches,
+    return {"source": source, "url": url, "team": team, "venue": venue, "n": matches,
             "metrics": metrics, "available": sorted(metrics.keys())}
 
 async def _statshub_team_page(team):
     for slug in _statshub_slug_variants(team):
         url = "https://www.statshub.com/team/" + slug
-        text = await _cached_public("statshub-team:v21:" + slug, 6 * 3600, url, False, "https://www.statshub.com/")
+        text = await _cached_public("statshub-team:v22:" + slug, 6 * 3600, url, False, "https://www.statshub.com/")
         if text:
             return url, text, slug
     return None, None, None
 
-async def statshub_team_stats(team, venue):
+async def statshub_team_stats(team, venue, league=None):
+    mcp = None
+    try:
+        mcp = await statshub_mcp_team_stats(team, venue, league)
+    except Exception:
+        mcp = None
+    if mcp and len(mcp.get("metrics") or {}) >= 5:
+        return mcp
     url, text, _slug = await _statshub_team_page(team)
-    if not text:
-        return None
-    return _statshub_parse_team_stats(text, team, venue, url)
+    web = _statshub_parse_team_stats(text, team, venue, url, source="StatsHub web") if text else None
+    return _merge_statshub_objects(mcp, web)
 
 def _blend_stat(out, key, value, weight=0.35):
     if value is None:
@@ -1505,20 +1547,21 @@ def _merge_statshub_team(out, statshub):
         "big_chances": [("for", "big_chances_for"), ("against", "big_chances_against"), ("total", "big_chances_total")],
         "penalties": [("for", "penalties_for"), ("against", "penalties_against"), ("total", "penalties_total")],
     }
+    weight = 0.55 if "MCP" in str(statshub.get("source") or "") else 0.35
     for metric, fields in mapping.items():
         values = metrics.get(metric) or {}
         for field, key in fields:
-            _blend_stat(result, key, values.get(field))
+            _blend_stat(result, key, values.get(field), weight)
     goals = metrics.get("goals") or {}
-    _blend_stat(result, "gf_weighted", goals.get("for"))
-    _blend_stat(result, "ga_weighted", goals.get("against"))
+    _blend_stat(result, "gf_weighted", goals.get("for"), weight)
+    _blend_stat(result, "ga_weighted", goals.get("against"), weight)
     xg = metrics.get("xg") or {}
-    if xg and (result.get("xg_for") is None or result.get("xg_source") not in {"Understat", "StatsHub"}):
+    if xg and (result.get("xg_for") is None or result.get("xg_source") not in {"Understat", "StatsHub", "StatsHub MCP"}):
         if xg.get("for") is not None:
             result["xg_for"] = xg["for"]
         if xg.get("against") is not None:
             result["xg_against"] = xg["against"]
-        result["xg_source"] = "StatsHub"
+        result["xg_source"] = statshub.get("source") or "StatsHub"
         result["xg_n"] = statshub.get("n")
     return result
 
@@ -1544,6 +1587,1220 @@ def _combined_statshub(home_out, away_out):
         if item:
             combined[metric] = item
     return combined
+
+
+# --- StatsHub MCP OAuth + cliente MCP (fuente principal si está conectado) ---
+import asyncio
+
+_STATSHUB_MCP_STATE = {"era": None, "session_id": None, "protocol": None, "expires": 0}
+_STATSHUB_MCP_LOCK = asyncio.Lock()
+
+class StatsHubMCPError(Exception):
+    def __init__(self, message, status=None, code=None):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+
+def _cache_delete(key):
+    conn = db()
+    conn.execute("DELETE FROM cache WHERE k=?", (key,))
+    conn.commit(); conn.close()
+
+def _secret_key():
+    raw = STATSHUB_TOKEN_ENCRYPTION_KEY or APP_PASSWORD
+    if not raw:
+        return None
+    return hashlib.sha256(("value-studio-statshub:" + raw).encode()).digest()
+
+def _encrypt_payload(payload):
+    key = _secret_key()
+    if not key:
+        return {"plain": payload}
+    raw = json.dumps(payload, separators=(",", ":")).encode()
+    nonce = secrets.token_bytes(16)
+    stream = b""
+    counter = 0
+    while len(stream) < len(raw):
+        stream += hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+        counter += 1
+    cipher = bytes(a ^ b for a, b in zip(raw, stream))
+    mac = hmac.new(key, b"v1" + nonce + cipher, hashlib.sha256).hexdigest()
+    return {"enc": "v1", "nonce": base64.b64encode(nonce).decode(),
+            "data": base64.b64encode(cipher).decode(), "mac": mac}
+
+def _decrypt_payload(payload):
+    try:
+        if not isinstance(payload, dict):
+            return None
+        if "plain" in payload:
+            return payload.get("plain")
+        key = _secret_key()
+        if not key or payload.get("enc") != "v1":
+            return None
+        nonce = base64.b64decode(payload.get("nonce") or "")
+        cipher = base64.b64decode(payload.get("data") or "")
+        mac = hmac.new(key, b"v1" + nonce + cipher, hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(mac, str(payload.get("mac") or "")):
+            return None
+        stream = b""
+        counter = 0
+        while len(stream) < len(cipher):
+            stream += hmac.new(key, nonce + counter.to_bytes(4, "big"), hashlib.sha256).digest()
+            counter += 1
+        raw = bytes(a ^ b for a, b in zip(cipher, stream))
+        return json.loads(raw.decode())
+    except Exception:
+        return None
+
+def _oauth_store(provider, payload):
+    conn = db()
+    conn.execute(
+        "INSERT INTO oauth_tokens(provider, payload, updated) VALUES(?,?,?) "
+        "ON CONFLICT(provider) DO UPDATE SET payload=excluded.payload, updated=excluded.updated",
+        (provider, json.dumps(_encrypt_payload(payload)), time.time()))
+    conn.commit(); conn.close()
+
+def _oauth_load(provider):
+    try:
+        conn = db()
+        row = conn.execute("SELECT payload FROM oauth_tokens WHERE provider=?", (provider,)).fetchone()
+        conn.close()
+        return _decrypt_payload(json.loads(row[0])) if row else None
+    except Exception:
+        return None
+
+def _oauth_delete(provider):
+    conn = db()
+    conn.execute("DELETE FROM oauth_tokens WHERE provider=?", (provider,))
+    conn.commit(); conn.close()
+
+def _public_base_url(request=None):
+    if PUBLIC_BASE_URL:
+        return PUBLIC_BASE_URL
+    if request is not None:
+        proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+        host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc or "").split(",")[0].strip()
+        if host:
+            return proto + "://" + host
+    return ""
+
+def _statshub_redirect_uri(request=None):
+    if STATSHUB_OAUTH_REDIRECT_URI:
+        return STATSHUB_OAUTH_REDIRECT_URI
+    base = _public_base_url(request)
+    return base + "/oauth/statshub/callback" if base else ""
+
+async def _http_raw(method, url, headers=None, json_body=None, data=None, timeout=20):
+    try:
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
+            if method == "POST":
+                r = await client.post(url, headers=headers or {}, json=json_body, data=data)
+            else:
+                r = await client.get(url, headers=headers or {})
+    except Exception as e:
+        raise StatsHubMCPError("No se pudo conectar con StatsHub: " + type(e).__name__)
+    return r.status_code, {str(k).lower(): v for k, v in r.headers.items()}, r.text or ""
+
+async def _http_json(method, url, headers=None, json_body=None, data=None, timeout=20):
+    status, response_headers, text = await _http_raw(method, url, headers, json_body, data, timeout)
+    try:
+        parsed = json.loads(text) if text else None
+    except Exception:
+        parsed = None
+    return status, response_headers, parsed, text
+
+def _origin_of(url):
+    parsed = urlparse(str(url or ""))
+    return parsed.scheme + "://" + parsed.netloc if parsed.scheme and parsed.netloc else ""
+
+def _well_known_urls(issuer, kind):
+    issuer = str(issuer or "").rstrip("/")
+    origin = _origin_of(issuer)
+    path = urlparse(issuer).path.rstrip("/")
+    urls = []
+    if origin and path:
+        urls.append(origin + "/.well-known/" + kind + path)
+    if issuer:
+        urls.append(issuer + "/.well-known/" + kind)
+    if origin:
+        urls.append(origin + "/.well-known/" + kind)
+    return list(dict.fromkeys(urls))
+
+async def _statshub_discovery(force=False):
+    if not force:
+        hit = cache_get("statshub-oauth-discovery:v22", 24 * 3600)
+        if hit and isinstance(hit.get("data"), dict) and hit["data"].get("authorization_endpoint"):
+            return hit["data"]
+    resource = STATSHUB_MCP_URL
+    origin = _origin_of(resource)
+    prm = None
+    prm_urls = []
+    www_scope = ""
+    # Una llamada sin token suele devolver WWW-Authenticate con la URL exacta
+    # de Protected Resource Metadata y el scope requerido.
+    try:
+        payload = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": {"name": "Value Studio", "version": "22"},
+            "io.modelcontextprotocol/clientCapabilities": {}}}}
+        _status, headers, _text = await _http_raw("POST", resource, {
+            "Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+            "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list"}, json_body=payload, timeout=15)
+        www = headers.get("www-authenticate") or ""
+        match = re.search(r'resource_metadata="([^"]+)"', www)
+        if match:
+            prm_urls.append(match.group(1))
+        match = re.search(r'scope="([^"]+)"', www)
+        if match:
+            www_scope = match.group(1)
+    except Exception:
+        pass
+    prm_urls += [origin + "/.well-known/oauth-protected-resource/mcp",
+                 origin + "/.well-known/oauth-protected-resource"]
+    for url in list(dict.fromkeys(prm_urls)):
+        try:
+            status, _headers, parsed, _text = await _http_json("GET", url, {"Accept": "application/json"}, timeout=15)
+            if status < 400 and isinstance(parsed, dict) and (parsed.get("authorization_servers") or parsed.get("resource")):
+                prm = parsed
+                break
+        except Exception:
+            continue
+    issuer = ""
+    if prm and isinstance(prm.get("authorization_servers"), list) and prm["authorization_servers"]:
+        issuer = str(prm["authorization_servers"][0]).rstrip("/")
+    if not issuer:
+        issuer = origin
+    as_meta = None
+    for kind in ("oauth-authorization-server", "openid-configuration"):
+        for url in _well_known_urls(issuer, kind):
+            try:
+                status, _headers, parsed, _text = await _http_json("GET", url, {"Accept": "application/json"}, timeout=15)
+                if status < 400 and isinstance(parsed, dict) and parsed.get("authorization_endpoint") and parsed.get("token_endpoint"):
+                    as_meta = parsed
+                    break
+            except Exception:
+                continue
+        if as_meta:
+            break
+    if not as_meta:
+        raise StatsHubMCPError("StatsHub no ha publicado metadatos OAuth reconocibles para su MCP")
+    discovery = {
+        "resource": (prm or {}).get("resource") or resource,
+        "issuer": as_meta.get("issuer") or issuer,
+        "authorization_endpoint": as_meta.get("authorization_endpoint"),
+        "token_endpoint": as_meta.get("token_endpoint"),
+        "registration_endpoint": as_meta.get("registration_endpoint"),
+        "scopes_supported": (prm or {}).get("scopes_supported") or ([www_scope] if www_scope else as_meta.get("scopes_supported") or []),
+        "as_scopes_supported": as_meta.get("scopes_supported") or [],
+        "code_challenge_methods_supported": as_meta.get("code_challenge_methods_supported") or [],
+        "token_endpoint_auth_methods_supported": as_meta.get("token_endpoint_auth_methods_supported") or [],
+        "grant_types_supported": as_meta.get("grant_types_supported") or [],
+        "client_id_metadata_document_supported": bool(as_meta.get("client_id_metadata_document_supported")),
+    }
+    cache_set("statshub-oauth-discovery:v22", discovery)
+    return discovery
+
+def _statshub_scopes(discovery):
+    available = [str(s) for s in (discovery.get("scopes_supported") or []) if s]
+    selected = []
+    if available:
+        bad = ("write", "admin", "delete", "save", "follow", "bookmaker", "manage", "update", "create")
+        safe = [s for s in available if not any(word in s.lower() for word in bad)]
+        selected = safe or available
+        focused = [s for s in selected if any(word in s.lower() for word in ("mcp", "statshub", "read", "offline", "stats", "football"))]
+        if focused:
+            selected = focused
+    as_scopes = [str(s) for s in (discovery.get("as_scopes_supported") or [])]
+    offline_rejected = cache_get("statshub-offline-scope-rejected:v22", 30 * 24 * 3600)
+    if "offline_access" in as_scopes and "offline_access" not in selected and not offline_rejected:
+        selected.append("offline_access")
+    return " ".join(dict.fromkeys(selected))
+
+async def _statshub_client(request, discovery, redirect_uri):
+    if STATSHUB_OAUTH_CLIENT_ID:
+        return {"client_id": STATSHUB_OAUTH_CLIENT_ID, "client_secret": STATSHUB_OAUTH_CLIENT_SECRET,
+                "token_endpoint_auth_method": "client_secret_post" if STATSHUB_OAUTH_CLIENT_SECRET else "none",
+                "redirect_uri": redirect_uri, "source": "env"}
+    stored = _oauth_load("statshub_client")
+    if stored and stored.get("client_id") and stored.get("redirect_uri") == redirect_uri:
+        return stored
+    methods = discovery.get("token_endpoint_auth_methods_supported") or []
+    if not methods or "none" in methods:
+        auth_method = "none"
+    elif "client_secret_post" in methods:
+        auth_method = "client_secret_post"
+    elif "client_secret_basic" in methods:
+        auth_method = "client_secret_basic"
+    else:
+        auth_method = methods[0]
+    registration = discovery.get("registration_endpoint")
+    last_error = ""
+    if registration:
+        full = {"client_name": "Value Studio", "redirect_uris": [redirect_uri],
+                "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+                "token_endpoint_auth_method": auth_method, "application_type": "web",
+                "scope": _statshub_scopes(discovery)}
+        minimal = {"client_name": "Value Studio", "redirect_uris": [redirect_uri],
+                   "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+                   "token_endpoint_auth_method": auth_method}
+        for payload in (full, minimal):
+            if not payload.get("scope"):
+                payload.pop("scope", None)
+            status, _headers, parsed, text = await _http_json(
+                "POST", registration, {"Content-Type": "application/json", "Accept": "application/json"},
+                json_body=payload, timeout=20)
+            if status < 400 and isinstance(parsed, dict) and parsed.get("client_id"):
+                client = {"client_id": parsed["client_id"], "client_secret": parsed.get("client_secret") or "",
+                          "token_endpoint_auth_method": parsed.get("token_endpoint_auth_method") or auth_method,
+                          "redirect_uri": redirect_uri, "source": "dynamic"}
+                _oauth_store("statshub_client", client)
+                return client
+            last_error = str((parsed or {}).get("error_description") or (parsed or {}).get("error") or text or status)[:220]
+    base = _public_base_url(request)
+    if discovery.get("client_id_metadata_document_supported") and base:
+        client = {"client_id": base + "/oauth/statshub/client-metadata.json", "client_secret": "",
+                  "token_endpoint_auth_method": "none", "redirect_uri": redirect_uri, "source": "cimd"}
+        _oauth_store("statshub_client", client)
+        return client
+    raise StatsHubMCPError("StatsHub no ha permitido registrar esta app automáticamente" + (": " + last_error if last_error else ""))
+
+@app.get("/oauth/statshub/client-metadata.json")
+def statshub_client_metadata(request: Request):
+    base = _public_base_url(request)
+    return {"client_id": base + "/oauth/statshub/client-metadata.json", "client_name": "Value Studio",
+            "redirect_uris": [_statshub_redirect_uri(request)],
+            "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"],
+            "token_endpoint_auth_method": "none", "application_type": "web"}
+
+async def _statshub_token_request(discovery, client, data):
+    payload = dict(data or {})
+    payload.setdefault("resource", discovery.get("resource") or STATSHUB_MCP_URL)
+    headers = {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"}
+    auth_method = client.get("token_endpoint_auth_method") or "none"
+    if auth_method == "client_secret_basic" and client.get("client_secret"):
+        raw = quote(str(client.get("client_id") or ""), safe="") + ":" + quote(str(client.get("client_secret") or ""), safe="")
+        headers["Authorization"] = "Basic " + base64.b64encode(raw.encode()).decode()
+    else:
+        payload["client_id"] = client.get("client_id") or ""
+        if auth_method == "client_secret_post" and client.get("client_secret"):
+            payload["client_secret"] = client["client_secret"]
+    status, _headers, parsed, text = await _http_json(
+        "POST", discovery["token_endpoint"], headers, data=payload, timeout=20)
+    if status >= 400 or not isinstance(parsed, dict) or not parsed.get("access_token"):
+        detail = ""
+        if isinstance(parsed, dict):
+            detail = str(parsed.get("error_description") or parsed.get("error") or "")
+        raise StatsHubMCPError("StatsHub OAuth respondió HTTP " + str(status) + (": " + detail[:220] if detail else ""), status=status)
+    return parsed
+
+def _store_statshub_tokens(token, client, discovery, previous=None):
+    previous = previous or {}
+    try:
+        expires_in = int(token.get("expires_in") or 3600)
+    except Exception:
+        expires_in = 3600
+    payload = {
+        "access_token": token.get("access_token") or "",
+        "refresh_token": token.get("refresh_token") or previous.get("refresh_token") or "",
+        "expires_at": time.time() + max(60, expires_in),
+        "scope": token.get("scope") or previous.get("scope") or "",
+        "token_type": token.get("token_type") or "Bearer",
+        "client_id": client.get("client_id") or previous.get("client_id") or "",
+        "client_secret": client.get("client_secret") or previous.get("client_secret") or "",
+        "token_endpoint_auth_method": client.get("token_endpoint_auth_method") or previous.get("token_endpoint_auth_method") or "none",
+        "redirect_uri": client.get("redirect_uri") or previous.get("redirect_uri") or "",
+        "token_endpoint": discovery.get("token_endpoint") or previous.get("token_endpoint") or "",
+        "resource": discovery.get("resource") or previous.get("resource") or STATSHUB_MCP_URL,
+        "issuer": discovery.get("issuer") or previous.get("issuer") or "",
+        "obtained_at": time.time(),
+    }
+    _oauth_store("statshub", payload)
+    return payload
+
+def _statshub_tokens():
+    stored = _oauth_load("statshub")
+    if stored and (stored.get("access_token") or stored.get("refresh_token")):
+        stored["source"] = "oauth"
+        return stored
+    if STATSHUB_MCP_ACCESS_TOKEN or STATSHUB_MCP_REFRESH_TOKEN:
+        return {"access_token": STATSHUB_MCP_ACCESS_TOKEN, "refresh_token": STATSHUB_MCP_REFRESH_TOKEN,
+                "expires_at": 0, "client_id": STATSHUB_OAUTH_CLIENT_ID,
+                "client_secret": STATSHUB_OAUTH_CLIENT_SECRET,
+                "token_endpoint_auth_method": "client_secret_post" if STATSHUB_OAUTH_CLIENT_SECRET else "none",
+                "resource": STATSHUB_MCP_URL, "source": "env"}
+    return None
+
+def _statshub_connected():
+    tokens = _statshub_tokens()
+    return bool(tokens and (tokens.get("access_token") or tokens.get("refresh_token")))
+
+async def _statshub_access_token(force_refresh=False):
+    tokens = _statshub_tokens()
+    if not tokens:
+        raise StatsHubMCPError("StatsHub MCP no está conectado")
+    access = tokens.get("access_token") or ""
+    refresh = tokens.get("refresh_token") or ""
+    expires_at = float(tokens.get("expires_at") or 0)
+    if access and not force_refresh and (expires_at > time.time() + 60 or (tokens.get("source") == "env" and not refresh)):
+        return access
+    if refresh:
+        try:
+            discovery = await _statshub_discovery()
+        except Exception:
+            if not tokens.get("token_endpoint"):
+                raise
+            discovery = {"token_endpoint": tokens.get("token_endpoint"), "resource": tokens.get("resource") or STATSHUB_MCP_URL,
+                         "issuer": tokens.get("issuer") or ""}
+        client = {"client_id": tokens.get("client_id") or STATSHUB_OAUTH_CLIENT_ID,
+                  "client_secret": tokens.get("client_secret") or STATSHUB_OAUTH_CLIENT_SECRET,
+                  "token_endpoint_auth_method": tokens.get("token_endpoint_auth_method") or "none",
+                  "redirect_uri": tokens.get("redirect_uri") or ""}
+        if not client["client_id"]:
+            stored_client = _oauth_load("statshub_client") or {}
+            client.update({k: stored_client.get(k) or client.get(k) for k in client})
+        if not client["client_id"]:
+            raise StatsHubMCPError("Falta el client_id OAuth de StatsHub; vuelve a conectar StatsHub")
+        try:
+            token = await _statshub_token_request(discovery, client, {
+                "grant_type": "refresh_token", "refresh_token": refresh})
+        except StatsHubMCPError as e:
+            if e.status in {400, 401} and tokens.get("source") == "oauth":
+                _oauth_delete("statshub")
+            raise StatsHubMCPError("La sesión StatsHub ha caducado o ha sido revocada; vuelve a conectar StatsHub", status=e.status)
+        stored = _store_statshub_tokens(token, client, discovery, tokens)
+        return stored["access_token"]
+    if access and not force_refresh:
+        return access
+    raise StatsHubMCPError("La sesión StatsHub ha caducado; vuelve a conectar StatsHub")
+
+def _require_statshub_oauth_ready(request):
+    require_auth(request)
+    if not APP_PASSWORD:
+        raise HTTPException(status_code=400, detail="Configura APP_PASSWORD en Render antes de conectar StatsHub, para proteger el token y tu cupo MCP")
+
+@app.get("/api/statshub/oauth/start")
+async def statshub_oauth_start(request: Request):
+    _require_statshub_oauth_ready(request)
+    redirect_uri = _statshub_redirect_uri(request)
+    parsed = urlparse(redirect_uri)
+    if not redirect_uri or not (parsed.scheme == "https" or parsed.hostname in {"localhost", "127.0.0.1"}):
+        raise HTTPException(status_code=400, detail="La URL pública debe ser HTTPS. Configura PUBLIC_BASE_URL con tu URL de Render")
+    try:
+        discovery = await _statshub_discovery()
+        client = await _statshub_client(request, discovery, redirect_uri)
+    except StatsHubMCPError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    state = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(64)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    pending = {"verifier": verifier, "redirect_uri": redirect_uri, "client": client,
+               "discovery": discovery, "expires": time.time() + 600}
+    _oauth_store("statshub_pending:" + hashlib.sha256(state.encode()).hexdigest(), pending)
+    params = {"response_type": "code", "client_id": client["client_id"], "redirect_uri": redirect_uri,
+              "state": state, "code_challenge": challenge, "code_challenge_method": "S256",
+              "resource": discovery.get("resource") or STATSHUB_MCP_URL}
+    scope = _statshub_scopes(discovery)
+    if scope:
+        params["scope"] = scope
+    return {"authorizationUrl": discovery["authorization_endpoint"] + "?" + urlencode(params),
+            "redirectUri": redirect_uri}
+
+@app.get("/oauth/statshub/callback")
+async def statshub_oauth_callback(request: Request, code: str = "", state: str = "", error: str = "", error_description: str = ""):
+    if error:
+        detail = (error + " " + error_description).lower()
+        if "invalid_scope" in detail or "offline_access" in detail:
+            cache_set("statshub-offline-scope-rejected:v22", True)
+            return RedirectResponse(url="/?statshub=scope", status_code=302)
+        if "invalid_client" in detail:
+            _oauth_delete("statshub_client")
+            return RedirectResponse(url="/?statshub=client", status_code=302)
+        return RedirectResponse(url="/?statshub=error", status_code=302)
+    if not code or not state:
+        return RedirectResponse(url="/?statshub=error", status_code=302)
+    key = "statshub_pending:" + hashlib.sha256(state.encode()).hexdigest()
+    pending = _oauth_load(key)
+    _oauth_delete(key)
+    if not pending or float(pending.get("expires") or 0) < time.time():
+        return RedirectResponse(url="/?statshub=error", status_code=302)
+    try:
+        discovery = pending.get("discovery") or await _statshub_discovery()
+        client = pending.get("client") or {}
+        token = await _statshub_token_request(discovery, client, {
+            "grant_type": "authorization_code", "code": code,
+            "redirect_uri": pending.get("redirect_uri") or _statshub_redirect_uri(request),
+            "code_verifier": pending.get("verifier") or ""})
+        _store_statshub_tokens(token, client, discovery)
+        _cache_delete("statshub-mcp-tools:v22")
+        _STATSHUB_MCP_STATE.update({"era": None, "session_id": None, "protocol": None, "expires": 0})
+        return RedirectResponse(url="/?statshub=connected", status_code=302)
+    except Exception:
+        return RedirectResponse(url="/?statshub=error", status_code=302)
+
+@app.get("/api/statshub/oauth/disconnect")
+def statshub_oauth_disconnect(request: Request):
+    _require_statshub_oauth_ready(request)
+    _oauth_delete("statshub")
+    _cache_delete("statshub-mcp-tools:v22")
+    _STATSHUB_MCP_STATE.update({"era": None, "session_id": None, "protocol": None, "expires": 0})
+    return {"ok": True, "connected": _statshub_connected(),
+            "note": "Si pusiste tokens en variables de entorno de Render, hay que borrarlos allí también"}
+
+def _mcp_parse_response(text, request_id=None):
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    candidates = []
+    try:
+        parsed = json.loads(raw)
+        candidates = parsed if isinstance(parsed, list) else [parsed]
+    except Exception:
+        event_lines = []
+        for line in raw.splitlines() + [""]:
+            if line.startswith("data:"):
+                event_lines.append(line[5:].strip())
+            elif not line.strip() and event_lines:
+                try:
+                    candidates.append(json.loads("\n".join(event_lines)))
+                except Exception:
+                    pass
+                event_lines = []
+    dicts = [c for c in candidates if isinstance(c, dict)]
+    for candidate in dicts:
+        if request_id is not None and candidate.get("id") == request_id and ("result" in candidate or "error" in candidate):
+            return candidate
+    for candidate in reversed(dicts):
+        if "result" in candidate or "error" in candidate:
+            return candidate
+    return dicts[-1] if dicts else None
+
+def _mcp_error(message, status, text):
+    detail = ""
+    code = None
+    if isinstance(message, dict) and isinstance(message.get("error"), dict):
+        detail = str(message["error"].get("message") or "")
+        code = message["error"].get("code")
+    if not detail:
+        detail = re.sub(r"\s+", " ", str(text or ""))[:220]
+    return StatsHubMCPError("StatsHub MCP HTTP " + str(status) + (": " + detail if detail else ""), status=status, code=code)
+
+async def _mcp_raw(payload, token, era, session_id=None, protocol=None, tool_name=None):
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+               "Authorization": "Bearer " + token}
+    if era == "modern":
+        headers["MCP-Protocol-Version"] = "2026-07-28"
+        headers["Mcp-Method"] = str(payload.get("method") or "")
+        params = payload.get("params") or {}
+        name = tool_name or params.get("name") or params.get("uri")
+        if name:
+            headers["Mcp-Name"] = str(name)
+    else:
+        headers["MCP-Protocol-Version"] = protocol or "2025-06-18"
+        if session_id:
+            headers["Mcp-Session-Id"] = session_id
+    status, response_headers, text = await _http_raw("POST", STATSHUB_MCP_URL, headers, json_body=payload, timeout=30)
+    return status, response_headers, _mcp_parse_response(text, payload.get("id")), text
+
+async def _mcp_legacy_rpc(method, params, token, tool_name=None, retry_session=True):
+    state = _STATSHUB_MCP_STATE
+    if not state.get("session_id") or float(state.get("expires") or 0) < time.time():
+        initialized = None
+        last_error = None
+        for version in ("2025-11-25", "2025-06-18", "2025-03-26"):
+            request_id = secrets.randbelow(1000000000) + 1
+            payload = {"jsonrpc": "2.0", "id": request_id, "method": "initialize", "params": {
+                "protocolVersion": version, "capabilities": {},
+                "clientInfo": {"name": "Value Studio", "version": "22"}}}
+            status, headers, message, text = await _mcp_raw(payload, token, "legacy", protocol=version)
+            if status == 401:
+                raise _mcp_error(message, status, text)
+            if isinstance(message, dict) and isinstance(message.get("result"), dict):
+                negotiated = message["result"].get("protocolVersion") or version
+                state.update({"era": "legacy", "session_id": headers.get("mcp-session-id") or "",
+                              "protocol": negotiated, "expires": time.time() + 1800})
+                initialized = message
+                break
+            last_error = _mcp_error(message, status, text)
+            if status not in {400, 404, 405} and (not isinstance(message, dict) or not isinstance(message.get("error"), dict)):
+                break
+        if not initialized:
+            raise last_error or StatsHubMCPError("StatsHub MCP no aceptó initialize")
+        await _mcp_raw({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}},
+                       token, "legacy", state.get("session_id"), state.get("protocol"))
+    request_id = secrets.randbelow(1000000000) + 1
+    payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params or {}}
+    status, _headers, message, text = await _mcp_raw(
+        payload, token, "legacy", state.get("session_id"), state.get("protocol"), tool_name)
+    if status == 404 and state.get("session_id") and retry_session:
+        state.update({"session_id": None, "expires": 0})
+        return await _mcp_legacy_rpc(method, params, token, tool_name, retry_session=False)
+    if status >= 400 or not isinstance(message, dict) or "error" in message:
+        raise _mcp_error(message, status, text)
+    state["expires"] = time.time() + 1800
+    return message.get("result") or {}
+
+async def _statshub_mcp_rpc_inner(method, params=None, tool_name=None):
+    params = dict(params or {})
+    for attempt in range(2):
+        token = await _statshub_access_token(force_refresh=(attempt == 1))
+        try:
+            if _STATSHUB_MCP_STATE.get("era") == "legacy":
+                return await _mcp_legacy_rpc(method, params, token, tool_name)
+            modern_params = dict(params)
+            modern_params["_meta"] = {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientInfo": {"name": "Value Studio", "version": "22"},
+                "io.modelcontextprotocol/clientCapabilities": {}}
+            request_id = secrets.randbelow(1000000000) + 1
+            payload = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": modern_params}
+            status, _headers, message, text = await _mcp_raw(payload, token, "modern", tool_name=tool_name)
+            if status == 401:
+                raise _mcp_error(message, status, text)
+            if status < 400 and isinstance(message, dict) and "result" in message:
+                _STATSHUB_MCP_STATE["era"] = "modern"
+                return message.get("result") or {}
+            error = _mcp_error(message, status, text)
+            if status in {400, 404, 405} or error.code in {-32601, -32022, -32020}:
+                _STATSHUB_MCP_STATE["era"] = "legacy"
+                return await _mcp_legacy_rpc(method, params, token, tool_name)
+            raise error
+        except StatsHubMCPError as e:
+            tokens = _statshub_tokens() or {}
+            if e.status == 401 and attempt == 0 and tokens.get("refresh_token"):
+                _STATSHUB_MCP_STATE.update({"session_id": None, "expires": 0})
+                continue
+            raise
+    raise StatsHubMCPError("StatsHub MCP no respondió")
+
+async def _statshub_mcp_rpc(method, params=None, tool_name=None):
+    async with _STATSHUB_MCP_LOCK:
+        return await _statshub_mcp_rpc_inner(method, params, tool_name)
+
+async def _statshub_tools(force=False):
+    if not _statshub_connected():
+        return []
+    if not force:
+        hit = cache_get("statshub-mcp-tools:v22", 12 * 3600)
+        if hit and isinstance(hit.get("data"), list) and hit["data"]:
+            return hit["data"]
+    result = await _statshub_mcp_rpc("tools/list", {})
+    tools = result.get("tools") if isinstance(result, dict) else []
+    tools = [t for t in (tools or []) if isinstance(t, dict) and t.get("name")]
+    if tools:
+        cache_set("statshub-mcp-tools:v22", tools)
+    return tools
+
+def _tool_blob(tool):
+    text = " ".join(str(tool.get(k) or "") for k in ("name", "title", "description"))
+    text = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+def _find_statshub_tool(tools, purpose):
+    specs = {
+        "search": (["search"], ["team", "player", "fixture", "competition"], ["trend", "screener", "ranking", "odds", "prop"]),
+        "season_stats": (["season statistics", "season stats", "team season", "season figures"], ["team", "shots", "pass accuracy"], ["player", "league", "referee", "ranking"]),
+        "recent_form": (["recent form", "team form", "recent games", "last games", "form"], ["team", "home", "away", "goals"], ["player", "trend", "screener"]),
+        "team_trends": (["team trends", "team trend", "trends"], ["team", "goals", "corners", "cards"], ["player", "prop"]),
+        "lineups": (["lineups", "lineup"], ["predicted", "confirmed", "fixture", "formation"], ["player rankings"]),
+        "team_news": (["team news", "injuries", "suspensions", "team injuries"], ["team", "expected returns"], ["player rankings"]),
+        "fixtures": (["fixtures by date", "fixtures", "fixture"], ["date", "team", "referee"], ["odds", "trend", "screener"]),
+        "match_details": (["match details", "fixture details", "match detail"], ["team stats", "cards", "scorers"], ["odds", "head to head"]),
+        "allowance": (["allowance", "usage", "limits", "remaining calls"], ["daily", "calls", "account"], ["save", "follow", "bookmaker"]),
+    }
+    phrases, bonus, exclude = specs.get(purpose, ([], [], []))
+    best, best_score = None, 3
+    for tool in tools or []:
+        blob = _tool_blob(tool)
+        name_blob = _tool_blob({"name": tool.get("name")})
+        if purpose == "search" and "search" not in blob:
+            continue
+        score = 0
+        for phrase in phrases:
+            if phrase in name_blob:
+                score += 9
+            elif phrase in blob:
+                score += 5
+        for word in bonus:
+            if word in blob:
+                score += 1
+        for word in exclude:
+            if word in name_blob:
+                score -= 9
+            elif word in blob:
+                score -= 4
+        if score > best_score:
+            best, best_score = tool, score
+    return best
+
+def _enum_choice(values, desired):
+    if not isinstance(values, list) or not values:
+        return desired
+    wanted = str(desired or "").lower()
+    for value in values:
+        if str(value).lower() == wanted:
+            return value
+    for value in values:
+        text = str(value).lower()
+        if wanted and (wanted in text or text in wanted):
+            return value
+    return None
+
+def _statshub_tool_args(tool, context):
+    schema = tool.get("inputSchema") or tool.get("input_schema") or {}
+    props = schema.get("properties") or {}
+    required = schema.get("required") or []
+    args = {}
+    for prop, prop_schema in props.items():
+        if not isinstance(prop_schema, dict):
+            prop_schema = {}
+        nkey = _norm_stat_key(prop)
+        desired = None
+        if nkey in {"teamid", "team_id"}:
+            desired = context.get("team_id")
+        elif nkey in {"fixtureid", "matchid", "eventid"}:
+            desired = context.get("fixture_id")
+        elif nkey == "id":
+            desired = context.get("id")
+        elif "hometeam" in nkey:
+            desired = context.get("home")
+        elif "awayteam" in nkey:
+            desired = context.get("away")
+        elif nkey in {"team", "teamname", "club"}:
+            desired = context.get("team_id") if prop_schema.get("type") in {"integer", "number"} and context.get("team_id") is not None else context.get("team")
+        elif nkey in {"fixture", "match", "event"}:
+            desired = context.get("fixture_id") if prop_schema.get("type") in {"integer", "number"} and context.get("fixture_id") is not None else context.get("query")
+        elif nkey in {"query", "search", "name", "term", "keyword"}:
+            desired = context.get("query") or context.get("team")
+        elif nkey in {"venue", "homeaway", "split", "location", "side"}:
+            desired = context.get("venue")
+        elif nkey in {"competition", "league", "tournament", "competitionname", "leaguename"}:
+            desired = context.get("league")
+        elif nkey in {"competitionid", "leagueid", "tournamentid"}:
+            desired = context.get("league_id")
+        elif nkey == "season":
+            desired = context.get("season")
+        elif nkey in {"date", "day", "matchdate"}:
+            desired = context.get("date")
+        elif nkey in {"limit", "last", "games", "count", "matches", "n", "window"}:
+            desired = context.get("limit") or 10
+        elif nkey in {"market", "stat", "metric", "statistic"}:
+            desired = context.get("market")
+        elif nkey in {"type", "entitytype", "kind", "category"}:
+            desired = context.get("entity_type")
+        elif nkey in {"opponent", "opponentteam"}:
+            desired = context.get("opponent")
+        if desired is None or desired == "":
+            continue
+        if isinstance(prop_schema.get("enum"), list):
+            choice = _enum_choice(prop_schema["enum"], desired)
+            if choice is None:
+                if prop not in required:
+                    continue
+                choice = prop_schema["enum"][0]
+            desired = choice
+        ptype = prop_schema.get("type")
+        try:
+            if ptype == "integer":
+                desired = int(float(desired))
+            elif ptype == "number":
+                desired = float(desired)
+            elif ptype == "boolean":
+                desired = bool(desired)
+            elif ptype == "string":
+                desired = str(desired)
+        except Exception:
+            if prop not in required:
+                continue
+        args[prop] = desired
+    for prop in required:
+        if prop in args:
+            continue
+        prop_schema = props.get(prop) or {}
+        if isinstance(prop_schema.get("enum"), list) and prop_schema["enum"]:
+            args[prop] = prop_schema["enum"][0]
+        elif prop_schema.get("type") in {"integer", "number"}:
+            args[prop] = context.get("limit") or 10
+        elif prop_schema.get("type") == "boolean":
+            args[prop] = False
+        elif prop_schema.get("type") == "array":
+            args[prop] = []
+        elif prop_schema.get("type") == "object":
+            args[prop] = {}
+        else:
+            args[prop] = str(context.get("query") or context.get("team") or context.get("date") or context.get("league") or "")
+    return args
+
+def _mcp_result_text(result):
+    parts = []
+    if isinstance(result, dict):
+        if result.get("structuredContent") is not None:
+            parts.append(json.dumps(result.get("structuredContent"), ensure_ascii=False))
+        for block in result.get("content") or []:
+            if isinstance(block, dict):
+                if block.get("text"):
+                    parts.append(str(block["text"]))
+                elif isinstance(block.get("resource"), dict) and block["resource"].get("text"):
+                    parts.append(str(block["resource"]["text"]))
+        if not parts:
+            parts.append(json.dumps(result, ensure_ascii=False))
+    elif result is not None:
+        parts.append(str(result))
+    return "\n".join(parts)
+
+async def _statshub_call_tool(tool, context, ttl=6 * 3600):
+    if not tool:
+        raise StatsHubMCPError("Herramienta StatsHub no encontrada")
+    args = _statshub_tool_args(tool, context or {})
+    cache_key = "statshub-mcp-call:v22:" + hashlib.sha256(
+        json.dumps({"tool": tool.get("name"), "args": args}, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+    if ttl:
+        hit = cache_get(cache_key, ttl)
+        if hit and isinstance(hit.get("data"), dict):
+            return hit["data"]
+    if usage_count("statshubMcp") >= CAPS["statshubMcp"]:
+        raise StatsHubMCPError("Tope local StatsHub MCP alcanzado hoy")
+    await _statshub_access_token()
+    add_usage("statshubMcp", 1)
+    result = await _statshub_mcp_rpc("tools/call", {"name": tool["name"], "arguments": args}, tool_name=tool["name"])
+    if isinstance(result, dict) and result.get("isError"):
+        raise StatsHubMCPError("StatsHub MCP: " + re.sub(r"\s+", " ", _mcp_result_text(result))[:260])
+    if ttl and isinstance(result, dict):
+        cache_set(cache_key, result)
+    return result
+
+async def statshub_mcp_status(test=0):
+    tokens = _statshub_tokens() or {}
+    connected = bool(tokens.get("access_token") or tokens.get("refresh_token"))
+    expires_at = float(tokens.get("expires_at") or 0)
+    item = {"configured": connected, "connected": connected,
+            "source": tokens.get("source") or "none",
+            "usage": usage_count("statshubMcp"), "cap": CAPS["statshubMcp"],
+            "period": period_for("statshubMcp"),
+            "hasRefreshToken": bool(tokens.get("refresh_token")),
+            "expiresAt": datetime.datetime.fromtimestamp(expires_at, ZoneInfo("Europe/Madrid")).isoformat() if expires_at else None,
+            "test": None}
+    if test:
+        if not connected:
+            item["test"] = "sin conectar; pulsa Conectar StatsHub"
+        else:
+            try:
+                tools = await _statshub_tools(force=True)
+                item["tools"] = len(tools)
+                text = "ok · " + str(len(tools)) + " herramientas"
+                allowance = _find_statshub_tool(tools, "allowance")
+                if allowance:
+                    result = await _statshub_call_tool(allowance, {}, ttl=0)
+                    summary = re.sub(r"\s+", " ", _mcp_result_text(result)).strip()[:220]
+                    if summary:
+                        text += " · " + summary
+                item["test"] = text
+                item["usage"] = usage_count("statshubMcp")
+            except Exception as e:
+                item["test"] = str(e)[:260]
+    return item
+
+def _extract_search_candidate(result, team):
+    best, best_score = None, 0.61
+    def walk(node):
+        nonlocal best, best_score
+        if isinstance(node, dict):
+            name = node.get("name") or node.get("title") or node.get("teamName") or node.get("team_name")
+            if isinstance(name, str):
+                score = _team_match_score(team, name)
+                typ = str(node.get("type") or node.get("entityType") or node.get("entity_type") or "").lower()
+                url = node.get("url") or node.get("href") or node.get("link")
+                if "team" in typ:
+                    score += 0.08
+                if isinstance(url, str) and "/team/" in url:
+                    score += 0.05
+                if score > best_score:
+                    best_score = score
+                    best = {"name": name,
+                            "id": node.get("teamId") or node.get("team_id") or node.get("entityId") or node.get("id") or node.get("slug"),
+                            "url": url if isinstance(url, str) else None}
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    walk(result)
+    text = _mcp_result_text(result)
+    try:
+        walk(json.loads(text))
+    except Exception:
+        pass
+    return best
+
+def _extract_fixture_candidate(result, home, away, day):
+    best, best_score = None, 1.23
+    def walk(node):
+        nonlocal best, best_score
+        if isinstance(node, dict):
+            home_name = node.get("homeTeam") or node.get("home_team") or node.get("home")
+            away_name = node.get("awayTeam") or node.get("away_team") or node.get("away")
+            if isinstance(home_name, dict):
+                home_name = home_name.get("name") or home_name.get("title")
+            if isinstance(away_name, dict):
+                away_name = away_name.get("name") or away_name.get("title")
+            if isinstance(home_name, str) and isinstance(away_name, str):
+                score = _team_match_score(home, home_name) + _team_match_score(away, away_name)
+                date_text = str(node.get("date") or node.get("kickoff") or node.get("startTime") or "")
+                if day and day in date_text:
+                    score += 0.1
+                if score > best_score:
+                    best_score = score
+                    url = node.get("url") or node.get("href") or node.get("link")
+                    best = {"id": node.get("fixtureId") or node.get("fixture_id") or node.get("matchId") or node.get("id"),
+                            "url": url if isinstance(url, str) else None}
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    walk(result)
+    try:
+        walk(json.loads(_mcp_result_text(result)))
+    except Exception:
+        pass
+    if best and not best.get("url"):
+        match = re.search(r"https://www\.statshub\.com/fixture/[^\s\"')]+", _mcp_result_text(result))
+        if match:
+            best["url"] = match.group(0)
+    return best
+
+def _row_name(value):
+    if isinstance(value, dict):
+        return value.get("name") or value.get("title") or value.get("shortName")
+    return value if isinstance(value, str) else None
+
+def _row_number(row, keys):
+    for key in keys:
+        if key in row:
+            try:
+                return float(str(row[key]).replace("%", ""))
+            except Exception:
+                pass
+    return None
+
+def _statshub_recent_metrics(result, team, venue):
+    rows = []
+    stat_keys = {
+        "corners": (["homeCorners", "cornersHome", "home_corners"], ["awayCorners", "cornersAway", "away_corners"]),
+        "cards": (["homeCards", "cardsHome", "home_cards", "homeYellowCards"], ["awayCards", "cardsAway", "away_cards", "awayYellowCards"]),
+        "shots": (["homeShots", "shotsHome", "home_shots"], ["awayShots", "shotsAway", "away_shots"]),
+        "shots_on_target": (["homeShotsOnTarget", "homeSot", "home_shots_on_target"], ["awayShotsOnTarget", "awaySot", "away_shots_on_target"]),
+        "fouls": (["homeFouls", "foulsHome", "home_fouls"], ["awayFouls", "foulsAway", "away_fouls"]),
+        "tackles": (["homeTackles", "tacklesHome"], ["awayTackles", "tacklesAway"]),
+        "offsides": (["homeOffsides", "offsidesHome"], ["awayOffsides", "offsidesAway"]),
+    }
+    def walk(node):
+        if isinstance(node, dict):
+            home_name = _row_name(node.get("homeTeam") or node.get("home_team") or node.get("home"))
+            away_name = _row_name(node.get("awayTeam") or node.get("away_team") or node.get("away"))
+            home_goals = _row_number(node, ["homeGoals", "home_goals", "homeScore", "scoreHome", "goalsHome"])
+            away_goals = _row_number(node, ["awayGoals", "away_goals", "awayScore", "scoreAway", "goalsAway"])
+            if home_goals is None or away_goals is None:
+                score = str(node.get("score") or node.get("result") or "")
+                match = re.search(r"\b(\d{1,2})\s*[-:]\s*(\d{1,2})\b", score)
+                if match:
+                    home_goals, away_goals = float(match.group(1)), float(match.group(2))
+            if home_name and away_name and home_goals is not None and away_goals is not None:
+                row = {"home": home_name, "away": away_name, "home_goals": home_goals,
+                       "away_goals": away_goals, "date": str(node.get("date") or node.get("kickoff") or "")}
+                for metric, (home_keys, away_keys) in stat_keys.items():
+                    row[metric + "_home"] = _row_number(node, home_keys)
+                    row[metric + "_away"] = _row_number(node, away_keys)
+                rows.append(row)
+            for value in node.values():
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    walk(result)
+    try:
+        walk(json.loads(_mcp_result_text(result)))
+    except Exception:
+        pass
+    unique = {}
+    for row in rows:
+        unique[(row["date"], norm_team(row["home"]), norm_team(row["away"]), row["home_goals"], row["away_goals"])] = row
+    selected = []
+    for row in unique.values():
+        home_score = _team_match_score(team, row["home"])
+        away_score = _team_match_score(team, row["away"])
+        if venue == "home" and home_score >= 0.62:
+            selected.append((row, "home"))
+        elif venue == "away" and away_score >= 0.62:
+            selected.append((row, "away"))
+        elif venue not in {"home", "away"} and max(home_score, away_score) >= 0.62:
+            selected.append((row, "home" if home_score >= away_score else "away"))
+    selected.sort(key=lambda item: item[0]["date"], reverse=True)
+    selected = selected[:10]
+    if len(selected) < 3:
+        return None
+    def avg(values):
+        values = [v for v in values if v is not None]
+        return round(sum(values) / len(values), 3) if values else None
+    gf = [row["home_goals"] if side == "home" else row["away_goals"] for row, side in selected]
+    ga = [row["away_goals"] if side == "home" else row["home_goals"] for row, side in selected]
+    metrics = {"goals": {"for": avg(gf), "against": avg(ga),
+                         "over25": round(sum(1 for a, b in zip(gf, ga) if a + b > 2.5) / len(selected), 3),
+                         "btts": round(sum(1 for a, b in zip(gf, ga) if a > 0 and b > 0) / len(selected), 3)}}
+    metrics["goals"]["total"] = round(metrics["goals"]["for"] + metrics["goals"]["against"], 3)
+    for metric in stat_keys:
+        values_for = [row.get(metric + "_" + side) for row, side in selected]
+        values_against = [row.get(metric + "_" + ("away" if side == "home" else "home")) for row, side in selected]
+        if sum(v is not None for v in values_for) >= max(2, len(selected) // 2):
+            metrics[metric] = {"for": avg(values_for), "against": avg(values_against)}
+            if metrics[metric]["for"] is not None and metrics[metric]["against"] is not None:
+                metrics[metric]["total"] = round(metrics[metric]["for"] + metrics[metric]["against"], 3)
+    return {"n": len(selected), "metrics": metrics}
+
+def _merge_statshub_objects(primary, secondary):
+    if not primary:
+        return secondary
+    if not secondary:
+        return primary
+    result = dict(primary)
+    metrics = {metric: dict(values or {}) for metric, values in (primary.get("metrics") or {}).items()}
+    for metric, values in (secondary.get("metrics") or {}).items():
+        target = metrics.setdefault(metric, {})
+        for field, value in (values or {}).items():
+            target.setdefault(field, value)
+    result["metrics"] = metrics
+    result["available"] = sorted(metrics.keys())
+    result["url"] = primary.get("url") or secondary.get("url")
+    result["n"] = primary.get("n") or secondary.get("n")
+    tools = list(primary.get("tools") or [])
+    for tool in secondary.get("tools") or []:
+        if tool not in tools:
+            tools.append(tool)
+    if tools:
+        result["tools"] = tools
+    return result
+
+def _overlay_recent_goals(primary, recent):
+    if not primary:
+        return recent
+    if not recent:
+        return primary
+    result = _merge_statshub_objects(primary, recent)
+    primary_goals = (primary.get("metrics") or {}).get("goals") or {}
+    recent_goals = (recent.get("metrics") or {}).get("goals") or {}
+    goals = dict((result.get("metrics") or {}).get("goals") or {})
+    for field in ("for", "against", "over25", "btts", "clean", "failed"):
+        if primary_goals.get(field) is not None and recent_goals.get(field) is not None:
+            goals[field] = round(0.35 * float(primary_goals[field]) + 0.65 * float(recent_goals[field]), 3)
+        elif recent_goals.get(field) is not None:
+            goals[field] = recent_goals[field]
+    if goals.get("for") is not None and goals.get("against") is not None:
+        goals["total"] = round(goals["for"] + goals["against"], 3)
+    result.setdefault("metrics", {})["goals"] = goals
+    result["available"] = sorted(result["metrics"].keys())
+    return result
+
+def _parse_mcp_team_result(result, team, venue, url=None):
+    text = _mcp_result_text(result)
+    wrapped = '<script type="application/json">' + json.dumps(result, ensure_ascii=False) + "</script>" + text
+    parsed = _statshub_parse_team_stats(wrapped, team, venue, url, source="StatsHub MCP")
+    recent = _statshub_recent_metrics(result, team, venue)
+    if recent:
+        recent_obj = {"source": "StatsHub MCP", "url": url, "team": team, "venue": venue,
+                      "n": recent["n"], "metrics": recent["metrics"],
+                      "available": sorted(recent["metrics"].keys())}
+        parsed = _overlay_recent_goals(parsed, recent_obj) if parsed else recent_obj
+    return parsed
+
+def _tool_needs_id(tool, kinds):
+    schema = tool.get("inputSchema") or tool.get("input_schema") or {}
+    required = schema.get("required") or []
+    return any(_norm_stat_key(prop) in kinds for prop in required)
+
+async def statshub_mcp_team_stats(team, venue, league=None):
+    if not _statshub_connected():
+        return None
+    cache_key = "statshub-mcp-team:v22:" + norm_team(team) + ":" + venue + ":" + norm_team(league or "")
+    hit = cache_get(cache_key, 6 * 3600)
+    if hit and isinstance(hit.get("data"), dict) and hit["data"].get("metrics"):
+        return hit["data"]
+    tools = await _statshub_tools()
+    if not tools:
+        return None
+    season_tool = _find_statshub_tool(tools, "season_stats")
+    form_tool = _find_statshub_tool(tools, "recent_form")
+    trends_tool = _find_statshub_tool(tools, "team_trends")
+    search_tool = _find_statshub_tool(tools, "search")
+    team_id, team_url = None, None
+    needs_id = any(_tool_needs_id(tool, {"teamid", "id"}) for tool in (season_tool, form_tool, trends_tool) if tool)
+    if search_tool and (needs_id or not season_tool):
+        try:
+            found = await _statshub_call_tool(search_tool, {
+                "team": team, "query": team, "entity_type": "team", "limit": 5}, ttl=30 * 24 * 3600)
+            candidate = _extract_search_candidate(found, team)
+            if candidate:
+                team_id, team_url = candidate.get("id"), candidate.get("url")
+        except Exception:
+            pass
+    context = {"team": team, "query": team, "team_id": team_id, "id": team_id,
+               "venue": venue, "league": league, "limit": 10, "entity_type": "team"}
+    parsed, used = None, []
+    if season_tool:
+        try:
+            result = await _statshub_call_tool(season_tool, context, ttl=6 * 3600)
+            parsed = _parse_mcp_team_result(result, team, venue, team_url)
+            if parsed:
+                used.append(season_tool["name"])
+        except Exception:
+            pass
+    if form_tool:
+        try:
+            result = await _statshub_call_tool(form_tool, context, ttl=6 * 3600)
+            form_parsed = _parse_mcp_team_result(result, team, venue, team_url)
+            if form_parsed:
+                parsed = _overlay_recent_goals(parsed, form_parsed) if parsed else form_parsed
+                used.append(form_tool["name"])
+        except Exception:
+            pass
+    if trends_tool and (not parsed or len(parsed.get("metrics") or {}) < 4):
+        try:
+            result = await _statshub_call_tool(trends_tool, context, ttl=6 * 3600)
+            trends_parsed = _parse_mcp_team_result(result, team, venue, team_url)
+            if trends_parsed:
+                parsed = _merge_statshub_objects(parsed, trends_parsed) if parsed else trends_parsed
+                used.append(trends_tool["name"])
+        except Exception:
+            pass
+    if parsed and parsed.get("metrics"):
+        parsed["source"] = "StatsHub MCP"
+        parsed["url"] = parsed.get("url") or team_url
+        parsed["tools"] = used
+        cache_set(cache_key, parsed)
+        return parsed
+    return None
+
+def _extract_injury_details(result, source="StatsHub MCP"):
+    details, seen = [], set()
+    keywords = ("injur", "missing", "suspend", "unavailable", "doubt", "absent")
+    def add(detail):
+        if detail and detail.get("name"):
+            key = norm_team(detail["name"])
+            if key not in seen:
+                seen.add(key)
+                details.append(detail)
+    def walk(node, path=""):
+        if isinstance(node, dict):
+            text = " ".join(str(node.get(k) or "") for k in ("status", "reason", "type", "cause", "availability")).lower()
+            if node.get("name") and any(word in text for word in keywords):
+                add(_missing_detail(node, source))
+            for key, value in node.items():
+                walk(value, path + "/" + str(key).lower())
+        elif isinstance(node, list):
+            if any(word in path for word in keywords):
+                for item in node:
+                    if isinstance(item, dict):
+                        add(_missing_detail(item, source))
+            for value in node:
+                walk(value, path)
+    walk(result)
+    try:
+        walk(json.loads(_mcp_result_text(result)))
+    except Exception:
+        pass
+    return details
+
+def _merge_statshub_context(primary, secondary):
+    if not primary:
+        return secondary
+    if not secondary:
+        return primary
+    result = dict(primary)
+    if not result.get("lineups") and secondary.get("lineups"):
+        result["lineups"] = secondary["lineups"]
+    holder = {"injuries": result.get("injuries") or _empty_injuries()}
+    _merge_injuries(holder, secondary.get("injuries"))
+    result["injuries"] = holder["injuries"]
+    sources = list(result.get("sources") or [])
+    for source in secondary.get("sources") or []:
+        if source not in sources:
+            sources.append(source)
+    result["sources"] = sources
+    result["fixtureUrl"] = result.get("fixtureUrl") or secondary.get("fixtureUrl")
+    return result if result.get("lineups") or result.get("injuries") else None
+
+async def statshub_mcp_context(home, away, day):
+    if not _statshub_connected():
+        return None
+    cache_key = "statshub-mcp-context:v22:" + norm_team(home) + ":" + norm_team(away) + ":" + str(day)
+    hit = cache_get(cache_key, 1800)
+    if hit and isinstance(hit.get("data"), dict) and (hit["data"].get("lineups") or hit["data"].get("injuries")):
+        return hit["data"]
+    tools = await _statshub_tools()
+    if not tools:
+        return None
+    lineups_tool = _find_statshub_tool(tools, "lineups")
+    news_tool = _find_statshub_tool(tools, "team_news")
+    fixtures_tool = _find_statshub_tool(tools, "fixtures")
+    search_tool = _find_statshub_tool(tools, "search")
+    fixture_id, fixture_url = None, None
+    needs_id = bool(lineups_tool and _tool_needs_id(lineups_tool, {"fixtureid", "matchid", "eventid", "id"}))
+    if needs_id and (search_tool or fixtures_tool):
+        tool = search_tool or fixtures_tool
+        try:
+            found = await _statshub_call_tool(tool, {
+                "query": home + " vs " + away, "home": home, "away": away,
+                "date": day, "entity_type": "fixture", "limit": 10}, ttl=6 * 3600)
+            candidate = _extract_fixture_candidate(found, home, away, day)
+            if candidate:
+                fixture_id, fixture_url = candidate.get("id"), candidate.get("url")
+        except Exception:
+            pass
+    result = {"lineups": None, "injuries": None, "sources": [], "fixtureUrl": fixture_url}
+    if lineups_tool:
+        try:
+            payload = await _statshub_call_tool(lineups_tool, {
+                "query": home + " vs " + away, "home": home, "away": away, "date": day,
+                "fixture_id": fixture_id, "id": fixture_id, "entity_type": "fixture"}, ttl=1800)
+            wrapped = '<script type="application/json">' + json.dumps(payload, ensure_ascii=False) + "</script>" + _mcp_result_text(payload)
+            parsed = _statshub_parse_page(wrapped, home, away)
+            if parsed.get("lineups"):
+                if isinstance(parsed["lineups"], dict):
+                    parsed["lineups"]["source"] = "StatsHub MCP"
+                    for side in ("home", "away"):
+                        if isinstance(parsed["lineups"].get(side), dict):
+                            parsed["lineups"][side]["source"] = "StatsHub MCP"
+                result["lineups"] = parsed["lineups"]
+                result["sources"].append("alineaciones StatsHub MCP" if parsed["lineups"].get("confirmed") else "alineación prevista StatsHub MCP")
+            if parsed.get("injuries"):
+                result["injuries"] = parsed["injuries"]
+                result["sources"].append("bajas StatsHub MCP")
+            if not result.get("fixtureUrl"):
+                match = re.search(r"https://www\.statshub\.com/fixture/[^\s\"')]+", _mcp_result_text(payload))
+                if match:
+                    result["fixtureUrl"] = match.group(0)
+        except Exception:
+            pass
+    injuries = result.get("injuries") or _empty_injuries()
+    has_injuries = bool(injuries.get("home") or injuries.get("away") or injuries.get("homeDoubtful") or injuries.get("awayDoubtful"))
+    if news_tool and not has_injuries:
+        details = {"home": [], "away": []}
+        for side, team in (("home", home), ("away", away)):
+            try:
+                payload = await _statshub_call_tool(news_tool, {
+                    "team": team, "query": team, "date": day, "entity_type": "team"}, ttl=3 * 3600)
+                details[side] = _extract_injury_details(payload, "StatsHub MCP")
+            except Exception:
+                pass
+        if details["home"] or details["away"]:
+            holder = {"injuries": injuries}
+            _merge_injuries(holder, _injuries_from_details(details["home"], details["away"]))
+            result["injuries"] = holder["injuries"]
+            if "bajas StatsHub MCP" not in result["sources"]:
+                result["sources"].append("bajas StatsHub MCP")
+    if result.get("lineups") or result.get("injuries"):
+        cache_set(cache_key, result)
+        return result
+    return None
+
 
 def _statshub_parse_page(text, home, away):
     raw = html.unescape(text or "").replace("\\/", "/").replace("\\u0026", "&").replace("&quot;", '"')
@@ -1661,22 +2918,31 @@ def _statshub_parse_page(text, home, away):
     return result
 
 async def statshub_context(home, away, day):
-    fixture_url = None
-    for team in (home, away):
-        _url, text, _slug = await _statshub_team_page(team)
-        if text:
-            fixture_url = _statshub_fixture_link(text, home, away)
-            if fixture_url:
-                break
+    mcp = None
+    try:
+        mcp = await statshub_mcp_context(home, away, day)
+    except Exception:
+        mcp = None
+    if mcp and mcp.get("lineups") and mcp.get("injuries"):
+        return mcp
+    fixture_url = (mcp or {}).get("fixtureUrl")
     if not fixture_url:
-        return None
-    fixture_id = fixture_url.rstrip("/").split("/")[-1]
-    text = await _cached_public("statshub-fixture:v21:" + fixture_id, 1800, fixture_url, False, "https://www.statshub.com/")
-    if not text:
-        return None
-    result = _statshub_parse_page(text, home, away)
-    result["fixtureUrl"] = fixture_url
-    return result if result["lineups"] or result["injuries"] else None
+        for team in (home, away):
+            _url, text, _slug = await _statshub_team_page(team)
+            if text:
+                fixture_url = _statshub_fixture_link(text, home, away)
+                if fixture_url:
+                    break
+    web = None
+    if fixture_url:
+        fixture_id = fixture_url.rstrip("/").split("/")[-1]
+        text = await _cached_public("statshub-fixture:v22:" + fixture_id, 1800, fixture_url, False, "https://www.statshub.com/")
+        if text:
+            web = _statshub_parse_page(text, home, away)
+            web["fixtureUrl"] = fixture_url
+            if not (web["lineups"] or web["injuries"]):
+                web = None
+    return _merge_statshub_context(mcp, web)
 
 @app.get("/api/model-context")
 async def model_context(request: Request, league: str, home: str, away: str, date: str = ""):
@@ -1689,6 +2955,17 @@ async def model_context(request: Request, league: str, home: str, away: str, dat
     day = str(date or "")[:10]
     if not day:
         day = datetime.datetime.now(ZoneInfo("Europe/Madrid")).strftime("%Y-%m-%d")
+    try:
+        statshub_first = await statshub_context(home, away, day)
+        if statshub_first:
+            out["supported"] = True
+            out["statshubFixtureUrl"] = statshub_first.get("fixtureUrl")
+            _merge_lineups(out, statshub_first.get("lineups"))
+            _merge_injuries(out, statshub_first.get("injuries"))
+            for source in statshub_first.get("sources") or []:
+                _add_source(out, source)
+    except Exception:
+        pass
     try:
         sofa = await sofascore_context(home, away, day)
         if sofa:
@@ -1704,7 +2981,7 @@ async def model_context(request: Request, league: str, home: str, away: str, dat
     fixture = None
     if KEYS.get("apiFootball"):
         try:
-            res = await cached_fetch("model-fixtures:v21:" + day, 6 * 3600, 0, "apiFootball",
+            res = await cached_fetch("model-fixtures:v22:" + day, 6 * 3600, 0, "apiFootball",
                 "https://v3.football.api-sports.io/fixtures",
                 {"x-apisports-key": KEYS["apiFootball"]}, {"date": day, "timezone": "Europe/Madrid"})
             rows = ((res.get("data") or {}).get("response") or [])
@@ -1739,7 +3016,7 @@ async def model_context(request: Request, league: str, home: str, away: str, dat
         now = datetime.datetime.now(datetime.timezone.utc)
         if fixture_id and kickoff and kickoff <= now + datetime.timedelta(hours=3):
             try:
-                res = await cached_fetch("model-lineups:v21:" + str(fixture_id), 600, 0, "apiFootball",
+                res = await cached_fetch("model-lineups:v22:" + str(fixture_id), 600, 0, "apiFootball",
                     "https://v3.football.api-sports.io/fixtures/lineups",
                     {"x-apisports-key": KEYS["apiFootball"]}, {"fixture": fixture_id})
                 rows = ((res.get("data") or {}).get("response") or [])
@@ -1763,7 +3040,7 @@ async def model_context(request: Request, league: str, home: str, away: str, dat
                 pass
         if fixture_id:
             try:
-                res = await cached_fetch("model-injuries:v21:" + str(fixture_id), 6 * 3600, 0, "apiFootball",
+                res = await cached_fetch("model-injuries:v22:" + str(fixture_id), 6 * 3600, 0, "apiFootball",
                     "https://v3.football.api-sports.io/injuries",
                     {"x-apisports-key": KEYS["apiFootball"]}, {"fixture": fixture_id})
                 rows = ((res.get("data") or {}).get("response") or [])
@@ -1802,7 +3079,7 @@ async def model_context(request: Request, league: str, home: str, away: str, dat
             except Exception:
                 pass
     injuries_total = int((out.get("injuries") or {}).get("home") or 0) + int((out.get("injuries") or {}).get("away") or 0)
-    if not (out.get("lineups") or {}).get("confirmed") or injuries_total == 0:
+    if (not (out.get("lineups") or {}).get("home") and not (out.get("lineups") or {}).get("away")) or injuries_total == 0:
         try:
             statshub = await statshub_context(home, away, day)
             if statshub:
@@ -2062,7 +3339,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 @media(max-width:640px){body{padding-left:10px;padding-right:10px}.hero{display:block;padding:20px}.hero .primary{width:100%;margin-top:8px}.kpi-grid{grid-template-columns:repeat(2,1fr)}.action-grid{grid-template-columns:1fr 1fr}.action{min-height:132px;padding:15px}.form-grid{grid-template-columns:1fr 1fr}.preset-row{grid-template-columns:1fr 1fr}.league-actions{grid-template-columns:1fr}.toggle-row{grid-template-columns:1fr}.market-row{grid-template-columns:1fr}.nextgoal{grid-template-columns:repeat(3,1fr)}.vs-grid{grid-template-columns:1fr}.vs{margin:0 auto}.stat-cards{grid-template-columns:1fr}.pick-controls{grid-template-columns:1fr 1fr}.fixture-card{grid-template-columns:58px 1fr auto;padding:12px}.teams{font-size:16px}.odds-box .price{font-size:21px}.screen-head{align-items:flex-start}.brand span{display:none}}
 @media(min-width:920px){body{padding-left:238px;padding-bottom:34px}.bottom-nav{display:none}.side-nav{display:flex;flex-direction:column;gap:7px;position:fixed;left:0;top:0;bottom:0;width:218px;padding:84px 16px 18px;background:#081426;border-right:1px solid #1c2f4f;z-index:20}.side-nav button{text-align:left;background:transparent;color:#9db0cf;padding:13px 14px}.side-nav button.active{background:#12325f;color:#fff}.topbar{margin-left:-224px;padding-left:18px;padding-right:18px}}
 </style></head><body>
-<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 21</div></header>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 22</div></header>
 <nav class="side-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
@@ -2074,7 +3351,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 </nav>
 <main>
 <section id="screen-inicio" class="screen active">
-<div class="hero"><div><p class="eyebrow">SIN 1X2 · MODELO FUERTE · CALIBRADA ≥65%</p><h1>Tus 3 mejores picks del día</h1><p>Busco value con probabilidad calibrada del 65% o más: mercado sin margen mezclado con modelo propio por mercado, xG, forma, estadísticas StatsHub por mercado, alineaciones Sofascore/StatsHub, bajas y árbitro. El 1X2 solo se usa como referencia para calcular probabilidades, nunca como pick.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar 3 picks de hoy</button></div>
+<div class="hero"><div><p class="eyebrow">SIN 1X2 · MODELO FUERTE · CALIBRADA ≥65%</p><h1>Tus 3 mejores picks del día</h1><p>Busco value con probabilidad calibrada del 65% o más: mercado sin margen mezclado con modelo propio por mercado, xG, forma, estadísticas StatsHub MCP por mercado si está conectado (web de respaldo), alineaciones StatsHub/Sofascore, bajas y árbitro. El 1X2 solo se usa como referencia para calcular probabilidades, nunca como pick.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar 3 picks de hoy</button></div>
 <div id="dailyPicksHome"></div>
 <div class="kpi-grid">
 <div class="kpi green"><b id="homeGreen">0</b><span>Value en mercados</span></div>
@@ -2179,8 +3456,8 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="action-grid" style="margin-bottom:12px"><button class="action" onclick="showScreen('explorador')"><span class="icon">◉</span><b>Explorador</b><span>Forma, H2H y últimos partidos.</span></button><button class="action" onclick="showScreen('alarmas')"><span class="icon">⚑</span><b>Alarmas</b><span>Avisos cuando aparezca value.</span></button></div>
 <div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
 <div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100" onchange="setBank(this.value)"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
-<div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas principales. 2. Elige 6 partidos y, si no salen 3 picks con probabilidad calibrada del 65% o más, revisa hasta 10. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula modelo propio por mercado con forma ponderada, xG real en ligas top cuando responde o xG estimado por tiros, estadísticas StatsHub de goles, córners, tarjetas, tiros y faltas, alineaciones confirmadas o previstas de Sofascore/StatsHub, bajas/dudosos y árbitro con histórico si existe. 5. Mezcla mercado y modelo en una probabilidad calibrada y ordena solo picks sin 1X2 con calibrada ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
-<div class="panel"><details><summary>Ajustes y conexiones</summary><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 21: StatsHub como fuente de estadísticas por mercado y registro extensible para mercados futuros, además de Sofascore/API-Football para alineaciones y bajas. Mantiene probabilidad calibrada, picks ≥65%, control automático, cierre, CLV y rendimiento.</p></details></div>
+<div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas principales. 2. Elige 6 partidos y, si no salen 3 picks con probabilidad calibrada del 65% o más, revisa hasta 10. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula modelo propio por mercado con forma ponderada, xG real en ligas top cuando responde o xG estimado por tiros, estadísticas StatsHub MCP de goles, córners, tarjetas, tiros y faltas si está conectado (web pública de respaldo), alineaciones previstas StatsHub y confirmadas Sofascore/API-Football, bajas/dudosos y árbitro con histórico si existe. 5. Mezcla mercado y modelo en una probabilidad calibrada y ordena solo picks sin 1X2 con calibrada ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
+<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 22: StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
 </section>
 </main>
 <nav class="bottom-nav">
@@ -2192,25 +3469,53 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 </nav>
 <script>
 let timer=null;
-async function api(path){
-  let headers={};
+async function api(path,options={}){
+  let headers={...(options.headers||{})};
   const pw=sessionStorage.getItem('appPassword')||'';
   if(pw) headers['x-app-password']=pw;
-  let r=await fetch(path,{headers});
+  let r=await fetch(path,{...options,headers});
   if(r.status===401){
     const p=prompt('Contraseña de la app');
-    if(p){sessionStorage.setItem('appPassword',p);return api(path);}
+    if(p){sessionStorage.setItem('appPassword',p);return api(path,options);}
   }
   const data=await r.json();
   if(!r.ok) throw new Error(data.detail||('HTTP '+r.status));
   return data;
 }
 function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+async function connectStatsHub(){
+  try{const d=await api('/api/statshub/oauth/start');window.location.href=d.authorizationUrl;}
+  catch(e){alert(e.message);}
+}
+async function disconnectStatsHub(){
+  if(!confirm('¿Desconectar StatsHub MCP de esta app?'))return;
+  try{await api('/api/statshub/oauth/disconnect');loadStatus(0);}
+  catch(e){alert(e.message);}
+}
+function handleStatsHubReturn(){
+  const params=new URLSearchParams(window.location.search);
+  const value=params.get('statshub');
+  if(!value)return;
+  showScreen('mas');
+  const details=document.getElementById('connectionsDetails');if(details)details.open=true;
+  const msg=document.getElementById('statshubMsg');
+  if(msg)msg.innerHTML=value==='connected'?'<span class="ok">StatsHub MCP conectado. Pulsa Probar conexiones para ver herramientas y cupo.</span>':value==='scope'?'<span class="bad">StatsHub rechazó offline_access. Pulsa Conectar StatsHub otra vez y ya irá sin ese scope.</span>':value==='client'?'<span class="bad">StatsHub rechazó el cliente registrado. Pulsa Conectar StatsHub otra vez para registrar uno nuevo.</span>':'<span class="bad">No se pudo conectar StatsHub MCP. Revisa APP_PASSWORD/PUBLIC_BASE_URL y vuelve a intentarlo.</span>';
+  history.replaceState({},'',window.location.pathname);
+}
 async function loadStatus(test=0){
   const el=document.getElementById('status');
   try{
     const s=await api('/api/status?test='+test);
-    el.innerHTML=Object.entries(s).map(([k,v])=>'<div>'+esc(k)+': '+(v.configured?'<span class="ok">configurada</span>':'<span class="bad">sin clave</span>')+' · uso '+v.usage+'/'+v.cap+(v.test?' · prueba: '+esc(v.test):'')+'</div>').join('');
+    el.innerHTML=Object.entries(s).map(([k,v])=>{
+      if(k==='statshubMcp'){
+        const state=v.connected?'<span class="ok">conectado</span>':'<span class="bad">sin conectar</span>';
+        const refresh=v.hasRefreshToken?' · refresh token guardado':'';
+        const tools=v.tools?' · '+v.tools+' herramientas':'';
+        const button=v.connected?(v.source==='env'?'<button class="ghost" onclick="connectStatsHub()">Reconectar por OAuth</button>':'<button class="ghost" onclick="connectStatsHub()">Reconectar</button> <button class="ghost" onclick="disconnectStatsHub()">Desconectar</button>'):'<button class="primary" onclick="connectStatsHub()">Conectar StatsHub</button>';
+        return '<div class="line-detail"><b>StatsHub MCP</b><div>'+state+' · uso '+v.usage+'/'+v.cap+refresh+tools+(v.test?' · prueba: '+esc(v.test):'')+'</div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">'+button+'</div><div class="muted">Sin API key: OAuth una vez y el servidor renueva el token solo.</div></div>';
+      }
+      return '<div>'+esc(k)+': '+(v.configured?'<span class="ok">configurada</span>':'<span class="bad">sin clave</span>')+' · uso '+v.usage+'/'+v.cap+(v.test?' · prueba: '+esc(v.test):'')+'</div>';
+    }).join('');
   }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
 }
 let lastFixtures=null;
@@ -2455,7 +3760,7 @@ function probabilityHtml(ev,lines,ref,leagueKey,delayed){
     +row('Marcadores',scores.slice(0,3).map(x=>val(x.h+'-'+x.a,x.p)).join(''))
     +'</div><h3 style="margin-top:14px">NextGoal · probabilidad de gol</h3>'+nextGoal
     +scenario
-    +'<p class="detail-note">Probabilidad 1X2 sin margen de la casa de referencia. Al actualizar mercados, la V21 mezcla mercado con modelo propio por mercado: Dixon-Coles para goles, binomial negativa para córners/tarjetas, xG, alineaciones, bajas y árbitro.</p>'
+    +'<p class="detail-note">Probabilidad 1X2 sin margen de la casa de referencia. Al actualizar mercados, la V22 mezcla mercado con modelo propio por mercado: Dixon-Coles para goles, binomial negativa para córners/tarjetas, xG, alineaciones, bajas y árbitro.</p>'
     +realButton+'</div>';
 }
 const SPAIN_BOOKS=new Set(['sport888','betsson','williamhill','winamax_es','betclic_es']);
@@ -2573,7 +3878,7 @@ function buildStrongModel(item){
   let quality=0.35;
   if(stats&&(home.n||away.n))quality+=0.20;
   if(xgSource==='Understat')quality+=0.18;else if(xgSource)quality+=0.10;
-  if(home.statshub||away.statshub)quality+=0.06;
+  const shSource=(home.statshub&&home.statshub.source)||(away.statshub&&away.statshub.source)||'';if(home.statshub||away.statshub)quality+=shSource.includes('MCP')?0.10:0.06;
   if(refereeProfile&&refereeProfile.n>=5)quality+=0.12;
   if(lineups.confirmed)quality+=0.10;else if(lineups.predicted)quality+=0.05;
   if(injHome||injAway)quality+=0.05;
@@ -2597,7 +3902,7 @@ function buildStrongModel(item){
   if(sh.shots&&sh.shots.total!==undefined)shParts.push('tiros '+Number(sh.shots.total).toFixed(1));
   if(sh.shots_on_target&&sh.shots_on_target.total!==undefined)shParts.push('a puerta '+Number(sh.shots_on_target.total).toFixed(1));
   if(sh.fouls&&sh.fouls.total!==undefined)shParts.push('faltas '+Number(sh.fouls.total).toFixed(1));
-  if(shParts.length)notes.push('StatsHub '+shParts.join(' · '));
+  if(shParts.length)notes.push(((home.statshub&&home.statshub.source)||(away.statshub&&away.statshub.source)||'StatsHub')+' '+shParts.join(' · '));
   if(ctx.sources&&ctx.sources.length)notes.push('fuentes '+ctx.sources.join(', '));
   return {lh,la,total:lh+la,matrix,bttsShift,cornersLambda,cardsLambda,yellowLambda,redLambda,
     quality,xgHome,xgAway,xgSource,formHome,formAway,referee:ctx.referee||null,refereeProfile,
@@ -2647,7 +3952,7 @@ function renderStrongModel(p){
   const model=p&&p.strongModel;
   if(!model)return '';
   const notes=(model.notes||[]).map(x=>'<span class="pick-tag">'+esc(x)+'</span>').join('');
-  return '<div class="auto-stats"><h4>Modelo fuerte V21 · calidad '+esc(modelQualityLabel(model.quality))+' ('+Math.round((model.quality||0)*100)+'%)</h4>'
+  return '<div class="auto-stats"><h4>Modelo fuerte V22 · calidad '+esc(modelQualityLabel(model.quality))+' ('+Math.round((model.quality||0)*100)+'%)</h4>'
     +'<div class="pick-meta">Mercado <b>'+pctFmt(p.fair,1)+'</b> · modelo propio <b>'+pctFmt(p.modelProb,1)+'</b> · calibrada <b>'+pctFmt(p.calibratedProb,1)+'</b></div>'
     +'<div class="pick-meta" style="margin-top:6px">Goles esperados modelo '+Number(model.lh).toFixed(2)+' - '+Number(model.la).toFixed(2)
     +' · córners '+Number(model.cornersLambda).toFixed(1)+' · tarjetas '+Number(model.cardsLambda).toFixed(1)+'</div>'
@@ -3040,7 +4345,7 @@ function statshubTeamLine(x){
   add('corners','córners',1);add('cards','tarjetas',1);add('shots','tiros',1);add('shots_on_target','a puerta',1);
   add('fouls','faltas',1);add('tackles','tackles',1);add('offsides','fuera juego',1);add('crosses','centros',1);
   add('saves','paradas',1);add('throw_ins','bandas',1);add('goal_kicks','meta',1);add('free_kicks','tiros libres',1);
-  return parts.length?'<br>StatsHub: '+esc(parts.join(' · ')):'';
+  return parts.length?'<br>'+esc(x.statshub.source||'StatsHub')+': '+esc(parts.join(' · ')):'';
 }
 function autoTeamLine(label,x){
   if(!x||(!x.n&&!x.statshub))return '<div class="auto-team"><b>'+esc(label)+'</b><div class="muted">Sin datos suficientes</div></div>';
@@ -3050,7 +4355,7 @@ function autoTeamLine(label,x){
     +(x.xg_for!==null&&x.xg_for!==undefined?'<br>xG '+esc(x.xg_source||'')+' <b>'+Number(x.xg_for).toFixed(2)+'</b> a favor · <b>'+Number(x.xg_against||0).toFixed(2)+'</b> en contra':'')
     +(x.corners!==null&&x.corners!==undefined?'<br>Córners totales <b>'+Number(x.corners).toFixed(1)+'</b> · Tarjetas <b>'+Number(x.cards||0).toFixed(1)+'</b>':'')
     +statshubTeamLine(x)
-    +'<div class="muted">'+(x.n?'Últimos '+x.n+' en esta condición':'StatsHub')+'</div></div>';
+    +'<div class="muted">'+(x.n?'Últimos '+x.n+' en esta condición':esc((x.statshub&&x.statshub.source)||'StatsHub'))+'</div></div>';
 }
 function renderAutoStats(stats,home,away){
   if(!stats)return '';
@@ -3165,8 +4470,8 @@ function autoDailyOnOpen(){
   const today=madridDateKey(Date.now());
   const stored=loadStoredDailyPicks();
   if(stored&&stored.date===today&&stored.version===19)return;
-  if(localStorage.getItem('dailyAutoAttemptV21')===today)return;
-  localStorage.setItem('dailyAutoAttemptV21',today);
+  if(localStorage.getItem('dailyAutoAttemptV22')===today)return;
+  localStorage.setItem('dailyAutoAttemptV22',today);
   setTimeout(()=>generateDailyPicks(true),900);
 }
 function renderOdds(analysed,meta){
@@ -3751,7 +5056,7 @@ document.getElementById('autoLive').addEventListener('change',e=>{
   if(timer) clearInterval(timer);
   if(e.target.checked){loadLive();timer=setInterval(loadLive,300000);}
 });
-document.getElementById('bank').value=getBank();refreshPresets();renderPicks();renderDailyPicks(loadStoredDailyPicks());showScreen('inicio');loadStatus(0);autoDailyOnOpen();setTimeout(()=>autoControlPicks(false),3500);
+document.getElementById('bank').value=getBank();refreshPresets();renderPicks();renderDailyPicks(loadStoredDailyPicks());showScreen('inicio');handleStatsHubReturn();loadStatus(0);autoDailyOnOpen();setTimeout(()=>autoControlPicks(false),3500);
 </script></body></html>
 """
 
