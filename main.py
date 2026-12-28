@@ -777,7 +777,7 @@ main{max-width:1120px;margin:0 auto}.screen{display:none;padding-top:18px}.scree
 details.league-picker{margin-top:14px;border-top:1px solid #22385e;padding-top:12px}summary{cursor:pointer;color:#93c5fd;font-weight:900}.league-actions{display:grid;grid-template-columns:1fr auto auto;gap:8px;margin-top:10px}
 .empty{text-align:center;padding:38px 18px;background:#0e1d34;border:1px dashed #2b4166;border-radius:18px;color:#9db0cf}.empty b{color:#fff;font-size:19px;display:block;margin-bottom:7px}.loading{padding:22px;text-align:center;color:#93c5fd;background:#0e1d34;border:1px solid #22385e;border-radius:16px}
 .summary-bar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.pill{background:#13243f;border:1px solid #2b4166;border-radius:999px;padding:7px 11px;font-size:13px;font-weight:800}.pill.green{color:#86efac;border-color:#166534;background:#0d2b1d}.pill.amber{color:#fcd34d;border-color:#92400e;background:#2b1d08}
-.daily-panel{background:linear-gradient(135deg,#0d2b1d,#0e1d34 58%);border:1px solid #166534;border-radius:20px;padding:17px;margin:12px 0}.daily-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}.daily-head h2{font-size:23px}.daily-head p{color:#a7c4b5;margin:4px 0 0}.daily-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:11px}.daily-pick{background:#0b1930;border:1px solid #2b4166;border-radius:16px;padding:14px;position:relative}.daily-pick.ok{border-color:#22c55e;box-shadow:inset 0 4px 0 #22c55e}.daily-pick.warn{border-color:#f59e0b;box-shadow:inset 0 4px 0 #f59e0b}.rank{width:34px;height:34px;border-radius:50%;background:#16a34a;color:#fff;display:grid;place-items:center;font-weight:950;margin-bottom:9px}.daily-pick.warn .rank{background:#d97706}.pick-market{color:#4ade80;font-size:12px;font-weight:950;letter-spacing:.08em;text-transform:uppercase}.daily-pick h3{font-size:17px;line-height:1.3;margin:5px 0}.pick-selection{font-size:20px;font-weight:950;line-height:1.25;margin:9px 0}.pick-meta{color:#9db0cf;font-size:13px;line-height:1.5}.pick-numbers{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px;margin:11px 0}.pick-numbers div{background:#13243f;border-radius:11px;padding:8px;text-align:center}.pick-numbers span{display:block;color:#93a7c7;font-size:11px}.pick-numbers b{font-size:16px}.market-value-list{display:grid;gap:9px;margin:12px 0}.market-value{background:#0b1930;border:1px solid #22385e;border-radius:14px;padding:12px}.market-value.ok{border-color:#166534}.market-value.warn{border-color:#92400e}.market-value-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}.ref-label{color:#7f93b5;font-size:12px;font-weight:900;letter-spacing:.08em;text-transform:uppercase;margin:10px 0 6px}
+.daily-panel{background:linear-gradient(135deg,#0d2b1d,#0e1d34 58%);border:1px solid #166534;border-radius:20px;padding:17px;margin:12px 0}.daily-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}.daily-head h2{font-size:23px}.daily-head p{color:#a7c4b5;margin:4px 0 0}.daily-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:11px}.daily-pick{background:#0b1930;border:1px solid #2b4166;border-radius:16px;padding:14px;position:relative}.daily-pick.ok{border-color:#22c55e;box-shadow:inset 0 4px 0 #22c55e}.daily-pick.warn{border-color:#f59e0b;box-shadow:inset 0 4px 0 #f59e0b}.rank{width:34px;height:34px;border-radius:50%;background:#16a34a;color:#fff;display:grid;place-items:center;font-weight:950;margin-bottom:9px}.daily-pick.warn .rank{background:#d97706}.pick-market{color:#4ade80;font-size:12px;font-weight:950;letter-spacing:.08em;text-transform:uppercase}.daily-pick h3{font-size:17px;line-height:1.3;margin:5px 0}.pick-selection{font-size:20px;font-weight:950;line-height:1.25;margin:9px 0}.pick-meta{color:#9db0cf;font-size:13px;line-height:1.5}.pick-numbers{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px;margin:11px 0}.pick-numbers div{background:#13243f;border-radius:11px;padding:8px;text-align:center}.pick-numbers span{display:block;color:#93a7c7;font-size:11px}.pick-numbers b{font-size:16px}.market-value-list{display:grid;gap:9px;margin:12px 0}.market-value{background:#0b1930;border:1px solid #22385e;border-radius:14px;padding:12px}.market-value.ok{border-color:#166534}.market-value.warn{border-color:#92400e}.market-value-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}.ref-label{color:#7f93b5;font-size:12px;font-weight:900;letter-spacing:.08em;text-transform:uppercase;margin:10px 0 6px}.pick-numbers.four{grid-template-columns:repeat(4,1fr)}.execution{margin:11px 0;padding:11px;border-radius:13px;border:1px solid #2b4166;background:#081426}.execution.ok{border-color:#22c55e;background:#0d2b1d}.execution.warn{border-color:#92400e;background:#2b1d08}.execution.no{border-color:#475569;background:#111827}.exec-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}.exec-head b{font-size:15px}.exec-head span{color:#cbd8ec;font-size:12px;text-align:right;line-height:1.35}.exec-grid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px;margin-top:9px}.exec-grid div{background:rgba(19,36,63,.9);border-radius:10px;padding:8px;text-align:center}.exec-grid span{display:block;color:#93a7c7;font-size:11px}.exec-grid b{font-size:14px}.explain{color:#dbeafe;line-height:1.45;margin:9px 0 0;font-size:13px}.bank-row{display:flex;align-items:center;justify-content:space-between;gap:10px;background:#081426;border:1px solid #22385e;border-radius:13px;padding:10px 12px;margin:0 0 12px}.bank-row label{font-weight:900}.bank-row small{display:block;color:#93a7c7;font-weight:600;margin-top:2px}.bank-row input{width:110px;text-align:right;font-weight:900}@media(max-width:560px){.pick-numbers.four{grid-template-columns:1fr 1fr}.exec-grid{grid-template-columns:1fr 1fr 1fr}.exec-head{display:block}.exec-head span{display:block;text-align:left;margin-top:3px}}
 @media(max-width:760px){.daily-grid{grid-template-columns:1fr}.daily-head{align-items:flex-start}.daily-head .primary{white-space:nowrap}}
 .external-links{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}.source-link{display:inline-flex;align-items:center;justify-content:center;min-height:40px;padding:9px 12px;border:1px solid #2b4166;border-radius:12px;background:#13243f;color:#e5eefc;text-decoration:none;font-weight:850;font-size:13px}.source-link:active{transform:scale(.98)}.source-note{color:#93a7c7;font-size:12px;line-height:1.45;margin-top:2px}
 .auto-stats{background:#0b1930;border:1px solid #166534;border-radius:14px;padding:12px;margin:10px 0}.auto-stats h4{margin:0 0 8px;font-size:15px}.auto-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px}.auto-team{background:#13243f;border-radius:11px;padding:9px;line-height:1.5;font-size:13px}.support{font-weight:950}.support.pos{color:#4ade80}.support.neg{color:#fda4af}.support.neu{color:#fbbf24}@media(max-width:640px){.auto-grid{grid-template-columns:1fr}}
@@ -798,7 +798,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 @media(max-width:640px){body{padding-left:10px;padding-right:10px}.hero{display:block;padding:20px}.hero .primary{width:100%;margin-top:8px}.kpi-grid{grid-template-columns:repeat(2,1fr)}.action-grid{grid-template-columns:1fr 1fr}.action{min-height:132px;padding:15px}.form-grid{grid-template-columns:1fr 1fr}.preset-row{grid-template-columns:1fr 1fr}.league-actions{grid-template-columns:1fr}.toggle-row{grid-template-columns:1fr}.market-row{grid-template-columns:1fr}.nextgoal{grid-template-columns:repeat(3,1fr)}.vs-grid{grid-template-columns:1fr}.vs{margin:0 auto}.stat-cards{grid-template-columns:1fr}.pick-controls{grid-template-columns:1fr 1fr}.fixture-card{grid-template-columns:58px 1fr auto;padding:12px}.teams{font-size:16px}.odds-box .price{font-size:21px}.screen-head{align-items:flex-start}.brand span{display:none}}
 @media(min-width:920px){body{padding-left:238px;padding-bottom:34px}.bottom-nav{display:none}.side-nav{display:flex;flex-direction:column;gap:7px;position:fixed;left:0;top:0;bottom:0;width:218px;padding:84px 16px 18px;background:#081426;border-right:1px solid #1c2f4f;z-index:20}.side-nav button{text-align:left;background:transparent;color:#9db0cf;padding:13px 14px}.side-nav button.active{background:#12325f;color:#fff}.topbar{margin-left:-224px;padding-left:18px;padding-right:18px}}
 </style></head><body>
-<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 15</div></header>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 16</div></header>
 <nav class="side-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
@@ -914,9 +914,9 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="screen-head"><div><h2>Más</h2><p>Clasificación, calculadora y ajustes.</p></div></div>
 <div class="action-grid" style="margin-bottom:12px"><button class="action" onclick="showScreen('explorador')"><span class="icon">◉</span><b>Explorador</b><span>Forma, H2H y últimos partidos.</span></button><button class="action" onclick="showScreen('alarmas')"><span class="icon">⚑</span><b>Alarmas</b><span>Avisos cuando aparezca value.</span></button></div>
 <div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
-<div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
-<div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas principales. 2. Elige hasta 6 partidos. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula forma en casa/fuera, Over 2.5, ambos marcan y, donde la fuente lo trae, córners y tarjetas. 5. Ordena los 3 picks sin 1X2.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
-<div class="panel"><details><summary>Ajustes y conexiones</summary><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 15: modo automático al abrir, sin contrastes manuales. Busca value sin 1X2 y calcula forma, goles, ambos marcan, córners y tarjetas.</p></details></div>
+<div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100" onchange="setBank(this.value)"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
+<div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas principales. 2. Elige hasta 6 partidos. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula forma en casa/fuera, Over 2.5, ambos marcan y, donde la fuente lo trae, córners y tarjetas. 5. Ordena los 3 picks sin 1X2 evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
+<div class="panel"><details><summary>Ajustes y conexiones</summary><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 16: ejecución clara. Cada pick trae cuota mínima para entrar, hora/frescura de la cuota, stake prudente según tu bank, explicación simple y anti-duplicados.</p></details></div>
 </section>
 </main>
 <nav class="bottom-nav">
@@ -1212,6 +1212,110 @@ function modelProbForMarket(item,marketKey,point,side){
   }
   return null;
 }
+
+let lastDailyData=null;
+function getBank(){
+  const v=parseFloat(localStorage.getItem('valueBankV16')||'100');
+  return isFinite(v)&&v>0?Math.min(100000,Math.max(10,v)):100;
+}
+function setBank(value){
+  const v=parseFloat(String(value||'').replace(',','.'));
+  if(!isFinite(v)||v<=0)return;
+  localStorage.setItem('valueBankV16',String(Math.min(100000,Math.max(10,v))));
+  const calcBank=document.getElementById('bank');
+  if(calcBank)calcBank.value=getBank();
+  if(lastDailyData)renderDailyPicks(lastDailyData);
+}
+function fmtOdds(x){return isFinite(x)?Number(x).toFixed(2).replace('.',','):'—';}
+function fmtEuro(x){return isFinite(x)?Number(x).toFixed(2).replace('.',',')+' €':'—';}
+function ceilCent(x){return Math.ceil(x*100)/100;}
+function minPriceForEdge(fair,targetEdge,exchange){
+  if(!(fair>0&&fair<1))return null;
+  const effective=(1+targetEdge)/fair;
+  return ceilCent(exchange?1+(effective-1)/0.98:effective);
+}
+function freshnessInfo(updated){
+  const t=Number(updated||0);
+  if(!t||!isFinite(t))return {ageMin:null,label:'hora no informada',score:-3,stale:false,unknown:true};
+  const ageMin=Math.max(0,Math.round((Date.now()-t)/60000));
+  const time=new Date(t).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'});
+  const ago=ageMin<60?('hace '+ageMin+' min'):('hace '+(ageMin/60).toFixed(ageMin<180?1:0).replace('.',',')+' h');
+  if(ageMin<=15)return {ageMin,label:time+' · fresca · '+ago,score:4,stale:false,unknown:false};
+  if(ageMin<=60)return {ageMin,label:time+' · reciente · '+ago,score:2,stale:false,unknown:false};
+  if(ageMin<=180)return {ageMin,label:time+' · antigua · '+ago,score:-4,stale:false,unknown:false};
+  return {ageMin,label:time+' · muy antigua · '+ago,score:-12,stale:true,unknown:false};
+}
+function correlationGroup(market){
+  if(['Goles','Ambos marcan','Hándicap'].includes(market))return 'goles';
+  if(market==='Córners')return 'corners';
+  if(market==='Tarjetas')return 'tarjetas';
+  return String(market||'otro').toLowerCase();
+}
+function isSpainPick(p){
+  if(p&&p.bookKey)return SPAIN_BOOKS.has(p.bookKey);
+  return /888|betsson|william hill|winamax|betclic/i.test(String((p&&p.book)||''));
+}
+function isBetfairPick(p){
+  return (p&&p.bookKey==='betfair_ex_eu')||/betfair/i.test(String((p&&p.book)||''));
+}
+function executionInfo(p){
+  p=p||{};
+  const fair=Number(p.fair),price=Number(p.price);
+  const exchange=isBetfairPick(p);
+  const effective=Number(p.effectivePrice)||(exchange?1+(price-1)*0.98:price);
+  const edge=(p.edge===null||p.edge===undefined||!isFinite(Number(p.edge)))?(fair*effective-1):Number(p.edge);
+  const targetEdge=edge>=0.03?0.02:0.03;
+  const minPrice=Number(p.minPrice)||minPriceForEdge(fair,targetEdge,exchange);
+  const fresh=freshnessInfo(p.updated);
+  const executableBook=isSpainPick(p)||exchange;
+  let verdict='NO ENTRA TODAVÍA',verdictCls='no',action='Solo entraría si sube a '+fmtOdds(minPrice)+' o más';
+  if(edge>=0.03&&!executableBook){
+    verdict='NO ENTRA';action='El value no está en una casa española ni en Betfair.es';
+  }else if(edge>=0.03&&fresh.stale){
+    verdict='REVISAR CUOTA';verdictCls='warn';action='Cuota muy antigua: actualiza antes de entrar';
+  }else if(edge>=0.03&&p.status==='VALUE'&&!fresh.unknown){
+    verdict='ENTRA SI SIGUE ASÍ';verdictCls='ok';action='Entra solo si '+String(p.book||'la casa')+' mantiene '+fmtOdds(minPrice)+' o más';
+  }else if(edge>=0.03){
+    verdict='REVISAR Y CONFIRMAR';verdictCls='warn';action='Confirma en la casa que sigue a '+fmtOdds(minPrice)+' o más';
+  }
+  let stakePct=0;
+  if(edge>=0.03&&executableBook&&!fresh.stale&&effective>1){
+    const fullKelly=Math.max(0,edge/(effective-1));
+    let factor=p.status==='VALUE'?0.25:0.15;
+    factor*=Math.max(0.6,Math.min(1,Number(p.confidence)||0.85));
+    factor*=fresh.unknown?0.6:(fresh.ageMin>60?0.7:(fresh.ageMin>15?0.9:1));
+    if(edge>0.12)factor*=0.35;
+    stakePct=Math.min(p.status==='VALUE'?0.015:0.0075,fullKelly*factor);
+  }
+  const stakeEuros=getBank()*stakePct;
+  return {fair,price,effective,edge,targetEdge,minPrice,fairPrice:fair>0?1/fair:null,fresh,executableBook,verdict,verdictCls,action,stakePct,stakeEuros};
+}
+function pickExplanation(p,ex){
+  ex=ex||executionInfo(p);
+  const parts=[];
+  parts.push('La referencia marca '+pctFmt(ex.fair,1)+' (cuota justa '+fmtOdds(ex.fairPrice)+') y '+String(p.book||'la casa')+' paga '+fmtOdds(ex.price)+'; por eso sale '+fmtSignedPct(ex.edge)+' de value.');
+  if(Number(p.secondSpainEdge)>=0.03)parts.push('Otra casa española también está por encima, así que no parece una cuota suelta.');
+  else if(p.reason)parts.push(String(p.reason)+'.');
+  if(p.modelProb!==null&&p.modelProb!==undefined&&isFinite(Number(p.modelProb))){
+    if(Number(p.modelProb)<ex.fair-0.08)parts.push('Ojo: el modelo da '+pctFmt(Number(p.modelProb),1)+', menos que la referencia.');
+    else if(Number(p.modelProb)>=ex.fair-0.03)parts.push('El modelo no lo contradice.');
+  }
+  if((p.autoSupport||0)>1)parts.push('La forma automática apoya este pick.');
+  else if((p.autoSupport||0)<-1)parts.push('La forma automática va en contra, así que baja el stake o espera.');
+  if(ex.fresh.stale)parts.push('La cuota vista es muy antigua: no entres sin actualizar.');
+  else if(ex.fresh.unknown)parts.push('La fuente no informa la hora de esta cuota: confírmala en la casa.');
+  return parts.join(' ');
+}
+function executionHtml(p){
+  const ex=executionInfo(p);
+  const stake=ex.stakePct>0?(fmtEuro(ex.stakeEuros)+' · '+(ex.stakePct*100).toFixed(2).replace('.',',')+'% bank'):'0 € · no entrar';
+  return '<div class="execution '+ex.verdictCls+'"><div class="exec-head"><b>'+esc(ex.verdict)+'</b><span>'+esc(ex.action)+'</span></div>'
+    +'<div class="exec-grid"><div><span>Cuota mínima</span><b>'+fmtOdds(ex.minPrice)+'</b></div><div><span>Stake prudente</span><b>'+esc(stake)+'</b></div><div><span>Cuota vista</span><b>'+esc(ex.fresh.label)+'</b></div></div>'
+    +'<p class="explain">'+esc(pickExplanation(p,ex))+'</p></div>';
+}
+function dailyBankRow(){
+  return '<div class="bank-row"><label>Tu bank para el stake<small>Stake prudente: máximo 1,5% en verde y 0,75% en ámbar.</small></label><input class="bank-v16" type="number" min="10" step="10" value="'+getBank()+'" onchange="setBank(this.value)" aria-label="Bank en euros"></div>';
+}
 function analyseMarketEvent(ev,item){
   if(!ev||!ev.bookmakers)return [];
   if(item&&!item.model)item.model=modelMetrics(item.ev,item.lines,item.leagueKey);
@@ -1275,11 +1379,14 @@ function analyseMarketEvent(ev,item){
       });
       if(!list.length)return;
       const best=list[0];
-      const bestSpain=list.find(o=>SPAIN_BOOKS.has(o.key))||null;
-      const secondSpain=bestSpain?list.find(o=>SPAIN_BOOKS.has(o.key)&&o.group!==bestSpain.group)||null:null;
+      let bestSpain=list.find(o=>SPAIN_BOOKS.has(o.key))||null;
+      let secondSpain=bestSpain?list.find(o=>SPAIN_BOOKS.has(o.key)&&o.group!==bestSpain.group)||null:null;
       const betfair=list.find(o=>o.key==='betfair_ex_eu')||null;
       const edgeOf=o=>o?fair*o.effective-1:null;
-      const generalEdge=edgeOf(best),spainEdge=edgeOf(bestSpain),secondSpainEdge=edgeOf(secondSpain),betfairEdge=edgeOf(betfair);
+      const generalEdge=edgeOf(best);let spainEdge=edgeOf(bestSpain),secondSpainEdge=edgeOf(secondSpain);const betfairEdge=edgeOf(betfair);
+      const isStaleOffer=o=>!!(o&&o.updated&&Date.now()-o.updated>3*3600*1000);
+      if(bestSpain&&isStaleOffer(bestSpain)&&secondSpain&&!isStaleOffer(secondSpain)&&secondSpainEdge>=0.03){bestSpain=secondSpain;spainEdge=secondSpainEdge;secondSpain=list.find(o=>SPAIN_BOOKS.has(o.key)&&o.group!==bestSpain.group&&!isStaleOffer(o))||null;secondSpainEdge=edgeOf(secondSpain);}
+      if(secondSpain&&isStaleOffer(secondSpain)){secondSpain=list.find(o=>SPAIN_BOOKS.has(o.key)&&bestSpain&&o.group!==bestSpain.group&&!isStaleOffer(o))||null;secondSpainEdge=edgeOf(secondSpain);}
       let head=best,headEdge=generalEdge;
       if(bestSpain&&(spainEdge>=0.015||!(betfairEdge>=0.03))){head=bestSpain;headEdge=spainEdge;}
       else if(betfair&&betfairEdge>=0.03){head=betfair;headEdge=betfairEdge;}
@@ -1300,7 +1407,8 @@ function analyseMarketEvent(ev,item){
       }else if(headEdge!==null&&headEdge>=0.015){
         status='CERCA';cls='';reason='Cerca de value, todavía no claro';
       }
-      let score=(cls==='ok'?100:cls==='warn'?65:status==='CERCA'?35:0)+Math.min(Math.max(headEdge||0,0),0.12)*220+fair*10+(pair.confidence||0.8)*5;
+      let score=(cls==='ok'?100:cls==='warn'?65:status==='CERCA'?35:0)+Math.min(Math.max(headEdge||0,0),0.12)*220+fair*10+(pair.confidence||0.8)*5+freshnessInfo(head.updated).score;
+      if(headEdge>0.12)score-=10;
       if(cls==='warn'&&head===best&&!SPAIN_BOOKS.has(head.key)&&head.key!=='betfair_ex_eu')score-=15;
       if(modelProb!==null&&fair-modelProb>0.08)score-=Math.min(12,(fair-modelProb-0.08)*80);
       const selection=pair.market==='Ambos marcan'?'Ambos marcan '+label:pair.market==='Hándicap'?'Hándicap '+label:pair.market+' '+label;
@@ -1308,8 +1416,10 @@ function analyseMarketEvent(ev,item){
         id:(ev.id||'')+'|'+pair.key+'|'+side,
         match:ev.home_team+' - '+ev.away_team,home:ev.home_team,away:ev.away_team,
         league:item?item.league:'',leagueKey:item?item.leagueKey:'',date:ev.commence_time||(item?item.ev.commence_time:''),
-        market:pair.market,selection,label,fair,modelProb,price:head.price,book:head.book,bookKey:head.key,
+        market:pair.market,marketKey:pair.marketKey,point:pair.point,side,selection,label,fair,modelProb,price:head.price,effectivePrice:head.effective,book:head.book,bookKey:head.key,updated:head.updated||null,
         edge:headEdge,spainEdge,secondSpainEdge,betfairEdge,generalEdge,status,reason,cls,score,
+        fairPrice:1/fair,minPrice:minPriceForEdge(fair,headEdge>=0.03?0.02:0.03,head.exchange),correlationGroup:correlationGroup(pair.market),
+        secondSpainPrice:secondSpain?secondSpain.price:null,secondSpainBook:secondSpain?secondSpain.book:null,betfairPrice:betfair?betfair.price:null,
         refBook:pair.book,confidence:pair.confidence,autoStats:item?item.autoStats||null:null
       });
     });
@@ -1317,7 +1427,8 @@ function analyseMarketEvent(ev,item){
   return picks.sort((a,b)=>b.score-a.score);
 }
 function marketPickButton(p,cls){
-  return '<button class="'+cls+'" onclick="savePick(this)" data-match="'+esc(p.match)+'" data-league="'+esc(p.league)+'" data-selection="'+esc(p.selection)+'" data-odds="'+p.price+'" data-book="'+esc(p.book)+'" data-fair="'+p.fair+'" data-edge="'+p.edge+'" data-date="'+esc(p.date||'')+'">Guardar pick</button>';
+  const ex=executionInfo(p);
+  return '<button class="'+cls+'" onclick="savePick(this)" data-match="'+esc(p.match)+'" data-league="'+esc(p.league)+'" data-market="'+esc(p.market||'')+'" data-selection="'+esc(p.selection)+'" data-odds="'+p.price+'" data-book="'+esc(p.book)+'" data-fair="'+p.fair+'" data-edge="'+p.edge+'" data-date="'+esc(p.date||'')+'" data-status="'+esc(p.status||'')+'" data-minprice="'+(ex.minPrice||'')+'" data-stake="'+ex.stakeEuros.toFixed(2)+'" data-updated="'+(p.updated||'')+'">Guardar pick</button>';
 }
 function fmtSignedPct(e){return e===null||e===undefined||!isFinite(e)?'—':(e>=0?'+':'')+(e*100).toFixed(1)+'%';}
 function renderMarketValueList(item){
@@ -1327,7 +1438,8 @@ function renderMarketValueList(item){
   const shown=(interesting.length?interesting:picks.slice(0,3)).slice(0,8);
   const cards=shown.map(p=>'<div class="market-value '+p.cls+'"><div class="market-value-head"><div><div class="pick-market">'+esc(p.market)+'</div><b>'+esc(p.selection)+'</b></div><span class="badge '+(p.cls==='ok'?'value':p.cls==='warn'?'review':'')+'">'+esc(p.status)+' '+fmtSignedPct(p.edge)+'</span></div>'
     +'<div class="pick-numbers"><div><span>Cuota</span><b>'+Number(p.price).toFixed(2)+'</b></div><div><span>Prob. real</span><b>'+pctFmt(p.fair,1)+'</b></div><div><span>Value</span><b>'+fmtSignedPct(p.edge)+'</b></div></div>'
-    +'<div class="pick-meta">'+esc(p.book)+' · referencia '+esc(p.refBook)+(p.modelProb!==null?' · modelo '+pctFmt(p.modelProb,1):'')+(p.reason?'<br>'+esc(p.reason):'')+'</div>'
+    +'<div class="pick-meta">'+esc(p.book)+' · referencia '+esc(p.refBook)+(p.modelProb!==null?' · modelo '+pctFmt(p.modelProb,1):'')+'</div>'
+    +(p.edge>=0.015?executionHtml(p):'')
     +(p.edge>=0.015?marketPickButton(p,'ghost'):'')+'</div>').join('');
   const all=picks.slice().sort((a,b)=>a.market.localeCompare(b.market)||b.edge-a.edge).map(p=>'<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid #22385e"><span>'+esc(p.selection)+'</span><span class="'+p.cls+'"><b>'+p.price+'</b> · '+pctFmt(p.fair,1)+' · '+fmtSignedPct(p.edge)+'</span></div>').join('');
   return '<h3>Value en mercados · sin 1X2</h3>'+(interesting.length?'':'<p class="warn">No hay value claro en este partido. Te muestro las opciones más cercanas.</p>')
@@ -1385,19 +1497,43 @@ function selectDailyCandidates(analysed,limit=8){
   scored.forEach(x=>{if(chosen.length<limit&&!chosen.includes(x.item))chosen.push(x.item);});
   return chosen;
 }
+function normKey(s){
+  return String(s||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
+}
 function selectTopDailyPicks(allPicks){
   let pool=(allPicks||[]).filter(p=>p.fair>=0.32&&p.fair<=0.78&&p.price>=1.32&&p.price<=3.4&&p.edge>=0.005);
   if(pool.length<3)pool=(allPicks||[]).filter(p=>p.fair>=0.30&&p.fair<=0.82&&p.price>=1.25&&p.price<=3.8&&p.edge>=-0.01);
-  const chosen=[],usedMatches=new Set(),marketCount={};
+  const seen=new Set();
+  pool=pool.filter(p=>{
+    const key=normKey(p.match)+'|'+normKey(p.market)+'|'+normKey(p.selection);
+    if(seen.has(key))return false;
+    seen.add(key);return true;
+  });
+  const chosen=[],usedMatches=new Set(),usedTeams=new Set(),marketCount={},groupCount={},leagueCount={},bookCount={};
   while(chosen.length<3){
     let best=null,bestAdjusted=-Infinity;
     pool.forEach(p=>{
-      if(usedMatches.has(p.match))return;
-      const adjusted=p.score-(marketCount[p.market]||0)*6;
+      const matchKey=normKey(p.match);
+      if(usedMatches.has(matchKey))return;
+      const teamExposure=[p.home,p.away].filter(t=>usedTeams.has(normKey(t))).length;
+      const group=p.correlationGroup||correlationGroup(p.market);
+      const adjusted=p.score
+        -(marketCount[p.market]||0)*7
+        -(groupCount[group]||0)*5
+        -(leagueCount[p.leagueKey||p.league]||0)*4
+        -(bookCount[p.bookKey||p.book]||0)*2
+        -teamExposure*9;
       if(adjusted>bestAdjusted){best=p;bestAdjusted=adjusted;}
     });
     if(!best)break;
-    chosen.push(best);usedMatches.add(best.match);marketCount[best.market]=(marketCount[best.market]||0)+1;
+    chosen.push(best);
+    usedMatches.add(normKey(best.match));
+    [best.home,best.away].forEach(t=>{if(t)usedTeams.add(normKey(t));});
+    marketCount[best.market]=(marketCount[best.market]||0)+1;
+    const group=best.correlationGroup||correlationGroup(best.market);
+    groupCount[group]=(groupCount[group]||0)+1;
+    leagueCount[best.leagueKey||best.league]=(leagueCount[best.leagueKey||best.league]||0)+1;
+    bookCount[best.bookKey||best.book]=(bookCount[best.bookKey||best.book]||0)+1;
   }
   return chosen;
 }
@@ -1458,22 +1594,25 @@ async function loadAutoStatsBox(box){
 }
 function dailyPickCard(p,rank){
   const when=p.date?new Date(p.date).toLocaleString('es-ES',{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+  const ex=executionInfo(p);
   return '<article class="daily-pick '+p.cls+'"><div class="rank">'+rank+'</div><div class="pick-market">'+esc(p.market)+' · '+esc(p.status)+'</div>'
     +'<h3>'+esc(p.match)+'</h3><div class="pick-meta">'+esc(when)+' · '+esc(p.league)+'</div>'
     +'<div class="pick-selection">'+esc(p.selection)+'</div>'
-    +'<div class="pick-numbers"><div><span>Cuota</span><b>'+Number(p.price).toFixed(2)+'</b></div><div><span>Prob. real</span><b>'+pctFmt(p.fair,1)+'</b></div><div><span>Value</span><b>'+fmtSignedPct(p.edge)+'</b></div></div>'
-    +'<div class="pick-meta">'+esc(p.book)+' · referencia '+esc(p.refBook)+(p.reason?'<br>'+esc(p.reason):'')+'</div>'
+    +'<div class="pick-numbers four"><div><span>Cuota</span><b>'+fmtOdds(p.price)+'</b></div><div><span>Mínima</span><b>'+fmtOdds(ex.minPrice)+'</b></div><div><span>Prob. real</span><b>'+pctFmt(p.fair,1)+'</b></div><div><span>Value</span><b>'+fmtSignedPct(p.edge)+'</b></div></div>'
+    +'<div class="pick-meta">'+esc(p.book)+' · referencia '+esc(p.refBook)+'</div>'
+    +executionHtml(p)
     +(p.autoStats?renderAutoStats(p.autoStats,p.home,p.away):'')
     +((p.autoSupport||0)!==0?'<div class="support '+((p.autoSupport||0)>1?'pos':(p.autoSupport||0)<-1?'neg':'neu')+'">Forma automática: '+((p.autoSupport||0)>1?'apoya este pick':(p.autoSupport||0)<-1?'va en contra, ojo':'neutra')+'</div>':'')
     +'<div style="margin-top:11px">'+marketPickButton(p,'primary')+'</div></article>';
 }
 function renderDailyPicks(data){
+  lastDailyData=data||null;
   const html=!data||!data.picks||!data.picks.length
-    ? '<div class="daily-panel"><div class="daily-head"><div><h2>3 mejores picks del día</h2><p>Sin 1X2 · goles, ambos marcan, hándicap, córners y tarjetas.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar ahora</button></div><div class="empty"><b>Se lanzan solos al abrir</b>Si hoy todavía no están hechos, la app los prepara automáticamente. También puedes lanzarlos ahora.</div></div>'
+    ? '<div class="daily-panel"><div class="daily-head"><div><h2>3 mejores picks del día</h2><p>Sin 1X2 · goles, ambos marcan, hándicap, córners y tarjetas.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar ahora</button></div>'+dailyBankRow()+'<div class="empty"><b>Se lanzan solos al abrir</b>Si hoy todavía no están hechos, la app los prepara automáticamente. También puedes lanzarlos ahora.</div></div>'
     : '<div class="daily-panel"><div class="daily-head"><div><h2>'+(data.date===madridDateKey(Date.now())?'3 mejores picks del día':'Últimos 3 picks lanzados')+'</h2><p>Sin 1X2 · '+data.checked+' partidos comprobados a fondo'+(data.generatedAt?' · '+new Date(data.generatedAt).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'}):'')+'</p></div><button class="ghost" onclick="generateDailyPicks()">Actualizar</button></div>'
-      +'<div class="daily-grid">'+data.picks.map((p,i)=>dailyPickCard(p,i+1)).join('')+'</div>'
+      +dailyBankRow()+'<div class="daily-grid">'+data.picks.map((p,i)=>dailyPickCard(p,i+1)).join('')+'</div>'
       +(data.picks.length<3?'<p class="warn">Solo han salido '+data.picks.length+' opciones razonables. No fuerzo picks sin value.</p>':'')
-      +'<p class="detail-note">Verde: value confirmado en España. Ámbar: revisar cuota exacta antes de apostar. Si pone CERCA, no es value claro todavía.</p></div>';
+      +'<p class="detail-note">Regla simple: entra solo si la casa mantiene la cuota mínima o más. Verde: value confirmado en España. Ámbar: confirmar cuota exacta. CERCA: todavía no entra.</p></div>';
   ['dailyPicksHome','dailyPicksPanel'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML=html;});
 }
 function renderDailyLoading(text){
@@ -1495,7 +1634,7 @@ async function generateDailyPicks(auto=false){
   if(!analysed){renderDailyPicks(loadStoredDailyPicks());return;}
   const candidates=selectDailyCandidates(analysed,6);
   if(!candidates.length){
-    const data={date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,picks:[]};
+    const data={version:16,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,picks:[]};
     localStorage.setItem('dailyPicksV12',JSON.stringify(data));renderDailyPicks(data);return;
   }
   const allPicks=[];let checked=0;
@@ -1517,7 +1656,7 @@ async function generateDailyPicks(auto=false){
   }
   lastMeta='3 picks sin 1X2 · '+checked+' partidos comprobados en todos los mercados';
   renderOdds(lastAnalysed,lastMeta);
-  const data={date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,picks:selectTopDailyPicks(allPicks)};
+  const data={version:16,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,picks:selectTopDailyPicks(allPicks)};
   localStorage.setItem('dailyPicksV12',JSON.stringify(data));
   renderDailyPicks(data);
   loadStatus(0);
@@ -1527,9 +1666,9 @@ async function generateDailyPicks(auto=false){
 function autoDailyOnOpen(){
   const today=madridDateKey(Date.now());
   const stored=loadStoredDailyPicks();
-  if(stored&&stored.date===today)return;
-  if(localStorage.getItem('dailyAutoAttemptV15')===today)return;
-  localStorage.setItem('dailyAutoAttemptV15',today);
+  if(stored&&stored.date===today&&stored.version===16)return;
+  if(localStorage.getItem('dailyAutoAttemptV16')===today)return;
+  localStorage.setItem('dailyAutoAttemptV16',today);
   setTimeout(()=>generateDailyPicks(true),900);
 }
 function renderOdds(analysed,meta){
@@ -1644,7 +1783,11 @@ function loadPicks(){try{return JSON.parse(localStorage.getItem('valuePicksV10')
 function storePicks(p){localStorage.setItem('valuePicksV10',JSON.stringify(p));renderPicks();}
 function savePick(btn){
   const picks=loadPicks();
-  picks.unshift({date:btn.dataset.date||new Date().toISOString(),match:btn.dataset.match,league:btn.dataset.league,selection:btn.dataset.selection,odds:parseFloat(btn.dataset.odds),book:btn.dataset.book,fair:parseFloat(btn.dataset.fair),edge:parseFloat(btn.dataset.edge),stake:10,result:'pendiente',closing:''});
+  const day=String(btn.dataset.date||'').slice(0,10);
+  const duplicate=picks.some(p=>p.result==='pendiente'&&p.match===btn.dataset.match&&p.selection===btn.dataset.selection&&String(p.date||'').slice(0,10)===day);
+  if(duplicate){btn.textContent='Ya guardado ✓';btn.disabled=true;return;}
+  const suggested=parseFloat(btn.dataset.stake);
+  picks.unshift({date:btn.dataset.date||new Date().toISOString(),match:btn.dataset.match,league:btn.dataset.league,market:btn.dataset.market||'',selection:btn.dataset.selection,odds:parseFloat(btn.dataset.odds),book:btn.dataset.book,fair:parseFloat(btn.dataset.fair),edge:parseFloat(btn.dataset.edge),status:btn.dataset.status||'',minPrice:parseFloat(btn.dataset.minprice)||'',oddsUpdatedAt:btn.dataset.updated||'',stake:isFinite(suggested)&&suggested>0?suggested:10,result:'pendiente',closing:''});
   storePicks(picks);btn.textContent='Guardado ✓';btn.disabled=true;
 }
 function updatePick(i,field,value){const p=loadPicks();if(!p[i])return;p[i][field]=(field==='stake'||field==='odds'||field==='closing')?parseFloat(value):value;storePicks(p);}
@@ -1663,10 +1806,10 @@ function renderPicks(){
   const yieldPct=stakeSettled?profit/stakeSettled*100:0;
   const homePicks=document.getElementById('homePicks');if(homePicks)homePicks.textContent=picks.length;
   sum.innerHTML='<div class="kpi-grid"><div class="kpi"><b>'+picks.length+'</b><span>Picks</span></div><div class="kpi"><b>'+(settled?Math.round(wins/Math.max(1,settled)*100):0)+'%</b><span>Aciertos</span></div><div class="kpi '+(profit>=0?'green':'amber')+'"><b>'+profit.toFixed(2)+' €</b><span>Beneficio</span></div><div class="kpi"><b>'+yieldPct.toFixed(1)+'%</b><span>Yield'+(clvN?' · CLV '+(clvSum/clvN*100).toFixed(1)+'%':'')+'</span></div></div>';
-  list.innerHTML=picks.length?picks.map((p,i)=>'<div class="pick-card"><div class="pick-head"><div><b>'+esc(p.match)+'</b><div class="muted">'+esc(p.league||'')+'</div></div><span class="badge '+(p.result==='ganada'?'value':p.result==='perdida'?'review':'')+'">'+esc(p.result)+'</span></div><div style="margin-top:8px"><b>'+esc(p.selection)+'</b> · cuota '+esc(p.odds)+' · '+esc(p.book||'')+'</div><div class="pick-controls"><label>Stake €<input type="number" value="'+esc(p.stake)+'" onchange="updatePick('+i+',\'stake\',this.value)"></label><label>Resultado<select onchange="updatePick('+i+',\'result\',this.value)">'+['pendiente','ganada','perdida','nula'].map(r=>'<option '+(p.result===r?'selected':'')+'>'+r+'</option>').join('')+'</select></label><label>Cuota cierre<input type="number" step="0.01" value="'+esc(p.closing||'')+'" onchange="updatePick('+i+',\'closing\',this.value)"></label><button class="danger" onclick="deletePick('+i+')">Borrar</button></div></div>').join(''):'<div class="empty"><b>Sin picks guardados</b>En Prepartido, pulsa Guardar pick en una cuota verde o ámbar.</div>';
+  list.innerHTML=picks.length?picks.map((p,i)=>'<div class="pick-card"><div class="pick-head"><div><b>'+esc(p.match)+'</b><div class="muted">'+esc(p.league||'')+'</div></div><span class="badge '+(p.result==='ganada'?'value':p.result==='perdida'?'review':'')+'">'+esc(p.result)+'</span></div><div style="margin-top:8px"><b>'+esc(p.selection)+'</b> · cuota '+esc(p.odds)+(p.minPrice?' · mínima '+esc(p.minPrice):'')+' · '+esc(p.book||'')+'</div><div class="pick-controls"><label>Stake €<input type="number" value="'+esc(p.stake)+'" onchange="updatePick('+i+',\'stake\',this.value)"></label><label>Resultado<select onchange="updatePick('+i+',\'result\',this.value)">'+['pendiente','ganada','perdida','nula'].map(r=>'<option '+(p.result===r?'selected':'')+'>'+r+'</option>').join('')+'</select></label><label>Cuota cierre<input type="number" step="0.01" value="'+esc(p.closing||'')+'" onchange="updatePick('+i+',\'closing\',this.value)"></label><button class="danger" onclick="deletePick('+i+')">Borrar</button></div></div>').join(''):'<div class="empty"><b>Sin picks guardados</b>En Prepartido, pulsa Guardar pick en una cuota verde o ámbar.</div>';
 }
 function exportPicks(){
-  const rows=[['fecha','partido','liga','seleccion','cuota','casa','stake','resultado','cuota_cierre']].concat(loadPicks().map(p=>[p.date,p.match,p.league,p.selection,p.odds,p.book,p.stake,p.result,p.closing]));
+  const rows=[['fecha','partido','liga','mercado','seleccion','cuota','cuota_minima','casa','stake','resultado','cuota_cierre']].concat(loadPicks().map(p=>[p.date,p.match,p.league,p.market||'',p.selection,p.odds,p.minPrice||'',p.book,p.stake,p.result,p.closing]));
   const csv=rows.map(r=>r.map(x=>'"'+String(x??'').replace(/"/g,'""')+'"').join(';')).join('\n');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='picks.csv';a.click();URL.revokeObjectURL(a.href);
 }
@@ -1677,7 +1820,8 @@ async function importPicks(input){
   const start=/fecha|partido|seleccion/i.test(lines[0])?1:0;
   const imported=lines.slice(start).map(line=>{
     const c=line.split(delim).map(x=>x.trim().replace(/^"|"$/g,''));
-    return {date:c[0]||'',match:c[1]||'',league:c[2]||'',selection:c[3]||'',odds:parseFloat(String(c[4]||'').replace(',','.')),book:c[5]||'',stake:parseFloat(String(c[6]||'10').replace(',','.'))||10,result:(c[7]||'pendiente').toLowerCase(),closing:parseFloat(String(c[8]||'').replace(',','.'))||''};
+    const v16=/mercado/i.test(lines[0]||'');
+    return v16?{date:c[0]||'',match:c[1]||'',league:c[2]||'',market:c[3]||'',selection:c[4]||'',odds:parseFloat(String(c[5]||'').replace(',','.')),minPrice:parseFloat(String(c[6]||'').replace(',','.'))||'',book:c[7]||'',stake:parseFloat(String(c[8]||'10').replace(',','.'))||10,result:(c[9]||'pendiente').toLowerCase(),closing:parseFloat(String(c[10]||'').replace(',','.'))||''}:{date:c[0]||'',match:c[1]||'',league:c[2]||'',selection:c[3]||'',odds:parseFloat(String(c[4]||'').replace(',','.')),book:c[5]||'',stake:parseFloat(String(c[6]||'10').replace(',','.'))||10,result:(c[7]||'pendiente').toLowerCase(),closing:parseFloat(String(c[8]||'').replace(',','.'))||''};
   }).filter(p=>p.match&&p.odds>1);
   storePicks(imported.concat(loadPicks()));alert('Importados '+imported.length+' picks');
 }
@@ -1783,16 +1927,20 @@ async function loadStandings(){
 function calc(){
   const p=parseFloat(document.getElementById('prob').value)/100;
   const o=parseFloat(document.getElementById('price').value);
-  const bank=parseFloat(document.getElementById('bank').value)||0;
+  const bankInput=parseFloat(document.getElementById('bank').value);
+  if(isFinite(bankInput)&&bankInput>0)localStorage.setItem('valueBankV16',String(Math.min(100000,Math.max(10,bankInput))));
+  const bank=getBank();
   const edge=p*o-1;
   const kelly=o>1?Math.max(0,(p*o-1)/(o-1)):0;
-  document.getElementById('calcOut').innerHTML='Edge: <b>'+(edge*100).toFixed(2)+'%</b> · Kelly completo: '+(kelly*100).toFixed(2)+'% · Kelly 1/4: '+(bank*kelly/4).toFixed(2)+' €';
+  const stake=Math.min(bank*0.015,bank*kelly/4);
+  const minOdds=p>0&&p<1?minPriceForEdge(p,edge>=0.03?0.02:0.03,false):null;
+  document.getElementById('calcOut').innerHTML='Edge: <b>'+fmtSignedPct(edge)+'</b> · cuota mínima: <b>'+fmtOdds(minOdds)+'</b> · stake prudente: <b>'+fmtEuro(stake)+'</b> <span class="muted">(Kelly 1/4 con tope 1,5% del bank)</span>';
 }
 document.getElementById('autoLive').addEventListener('change',e=>{
   if(timer) clearInterval(timer);
   if(e.target.checked){loadLive();timer=setInterval(loadLive,300000);}
 });
-refreshPresets();renderPicks();renderDailyPicks(loadStoredDailyPicks());showScreen('inicio');loadStatus(0);autoDailyOnOpen();
+document.getElementById('bank').value=getBank();refreshPresets();renderPicks();renderDailyPicks(loadStoredDailyPicks());showScreen('inicio');loadStatus(0);autoDailyOnOpen();
 </script></body></html>
 """
 
