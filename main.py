@@ -583,6 +583,27 @@ def _pct(values):
     values = [v for v in values if v is not None]
     return round(sum(1 for v in values if v) / len(values), 3) if values else None
 
+def _weighted_avg(values, decay=0.88):
+    total, weights = 0.0, 0.0
+    for i, value in enumerate(values or []):
+        if value is None:
+            continue
+        w = decay ** i
+        total += float(value) * w
+        weights += w
+    return round(total / weights, 3) if weights else None
+
+def _csv_num(row, key):
+    try:
+        return float((row or {}).get(key))
+    except Exception:
+        return None
+
+def _xg_proxy(shots, shots_on_target):
+    if shots is None or shots_on_target is None:
+        return None
+    return round(0.04 * max(0.0, shots - shots_on_target) + 0.24 * shots_on_target, 3)
+
 def summarize_results(rows):
     # rows: dicts con gf, ga y fecha; ya vienen de más reciente a más antiguo.
     rows = rows[:10]
@@ -592,6 +613,8 @@ def summarize_results(rows):
     return {
         "n": len(rows), "form": form,
         "gf": _avg([r["gf"] for r in rows]), "ga": _avg([r["ga"] for r in rows]),
+        "gf_weighted": _weighted_avg([r["gf"] for r in rows]),
+        "ga_weighted": _weighted_avg([r["ga"] for r in rows]),
         "goals": _avg([r["gf"] + r["ga"] for r in rows]),
         "over25": _pct([r["gf"] + r["ga"] > 2.5 for r in rows]),
         "btts": _pct([r["gf"] > 0 and r["ga"] > 0 for r in rows]),
@@ -617,48 +640,112 @@ def fd_team_rows(matches, team, venue):
 def csv_team_stats(rows, team, venue):
     picked = []
     for r in rows or []:
-        try:
-            hg, ag = float(r.get("FTHG")), float(r.get("FTAG"))
-        except Exception:
+        hg, ag = _csv_num(r, "FTHG"), _csv_num(r, "FTAG")
+        if hg is None or ag is None:
             continue
-        def num(key):
-            try:
-                return float(r.get(key))
-            except Exception:
-                return None
-        card_values = [num("HY"), num("AY"), num("HR"), num("AR")]
+        hy, ay, hr, ar = _csv_num(r, "HY"), _csv_num(r, "AY"), _csv_num(r, "HR"), _csv_num(r, "AR")
+        card_values = [hy, ay, hr, ar]
         cards = sum(v for v in card_values if v is not None) if any(v is not None for v in card_values) else None
+        home_cards = (hy or 0) + (hr or 0) if hy is not None or hr is not None else None
+        away_cards = (ay or 0) + (ar or 0) if ay is not None or ar is not None else None
         if venue == "home" and r.get("HomeTeam") == team:
             picked.append({"date": r.get("Date") or "", "gf": hg, "ga": ag,
-                           "corners_for": num("HC"), "corners_against": num("AC"),
-                           "cards": cards,
-                           "shots": num("HS")})
+                           "corners_for": _csv_num(r, "HC"), "corners_against": _csv_num(r, "AC"),
+                           "cards": cards, "cards_for": home_cards, "cards_against": away_cards,
+                           "shots_for": _csv_num(r, "HS"), "shots_against": _csv_num(r, "AS"),
+                           "sot_for": _csv_num(r, "HST"), "sot_against": _csv_num(r, "AST"),
+                           "fouls_for": _csv_num(r, "HF"), "fouls_against": _csv_num(r, "AF")})
         elif venue == "away" and r.get("AwayTeam") == team:
             picked.append({"date": r.get("Date") or "", "gf": ag, "ga": hg,
-                           "corners_for": num("AC"), "corners_against": num("HC"),
-                           "cards": cards,
-                           "shots": num("AS")})
-    # El CSV viene cronológico; los últimos 10 son los del final.
+                           "corners_for": _csv_num(r, "AC"), "corners_against": _csv_num(r, "HC"),
+                           "cards": cards, "cards_for": away_cards, "cards_against": home_cards,
+                           "shots_for": _csv_num(r, "AS"), "shots_against": _csv_num(r, "HS"),
+                           "sot_for": _csv_num(r, "AST"), "sot_against": _csv_num(r, "HST"),
+                           "fouls_for": _csv_num(r, "AF"), "fouls_against": _csv_num(r, "HF")})
     picked = picked[-10:][::-1]
     if not picked:
         return None, None
     base = summarize_results(picked)
+    xg_for = [_xg_proxy(r["shots_for"], r["sot_for"]) for r in picked]
+    xg_against = [_xg_proxy(r["shots_against"], r["sot_against"]) for r in picked]
     extra = {
-        "corners_for": _avg([r["corners_for"] for r in picked]),
-        "corners_against": _avg([r["corners_against"] for r in picked]),
-        "corners": _avg([(r["corners_for"] or 0) + (r["corners_against"] or 0) if r["corners_for"] is not None and r["corners_against"] is not None else None for r in picked]),
+        "corners_for": _weighted_avg([r["corners_for"] for r in picked]),
+        "corners_against": _weighted_avg([r["corners_against"] for r in picked]),
+        "corners": _weighted_avg([(r["corners_for"] or 0) + (r["corners_against"] or 0) if r["corners_for"] is not None and r["corners_against"] is not None else None for r in picked]),
         "corners_over95": _pct([(r["corners_for"] or 0) + (r["corners_against"] or 0) > 9.5 if r["corners_for"] is not None and r["corners_against"] is not None else None for r in picked]),
-        "cards": _avg([r["cards"] for r in picked]),
+        "cards": _weighted_avg([r["cards"] for r in picked]),
+        "cards_for": _weighted_avg([r["cards_for"] for r in picked]),
+        "cards_against": _weighted_avg([r["cards_against"] for r in picked]),
         "cards_over45": _pct([r["cards"] > 4.5 if r["cards"] is not None else None for r in picked]),
-        "shots": _avg([r["shots"] for r in picked]),
+        "shots": _weighted_avg([r["shots_for"] for r in picked]),
+        "shots_for": _weighted_avg([r["shots_for"] for r in picked]),
+        "shots_against": _weighted_avg([r["shots_against"] for r in picked]),
+        "sot_for": _weighted_avg([r["sot_for"] for r in picked]),
+        "sot_against": _weighted_avg([r["sot_against"] for r in picked]),
+        "fouls_for": _weighted_avg([r["fouls_for"] for r in picked]),
+        "fouls_against": _weighted_avg([r["fouls_against"] for r in picked]),
+        "xg_for": _weighted_avg(xg_for),
+        "xg_against": _weighted_avg(xg_against),
+        "xg_source": "proxy tiros" if any(v is not None for v in xg_for + xg_against) else None,
     }
     return base, extra
+
+def csv_league_averages(rows):
+    goals, corners, cards, fouls, xg = [], [], [], [], []
+    for r in rows or []:
+        hg, ag = _csv_num(r, "FTHG"), _csv_num(r, "FTAG")
+        if hg is None or ag is None:
+            continue
+        goals.append(hg + ag)
+        hc, ac = _csv_num(r, "HC"), _csv_num(r, "AC")
+        if hc is not None and ac is not None:
+            corners.append(hc + ac)
+        card_values = [_csv_num(r, k) for k in ("HY", "AY", "HR", "AR")]
+        if any(v is not None for v in card_values):
+            cards.append(sum(v for v in card_values if v is not None))
+        hf, af = _csv_num(r, "HF"), _csv_num(r, "AF")
+        if hf is not None and af is not None:
+            fouls.append(hf + af)
+        xh = _xg_proxy(_csv_num(r, "HS"), _csv_num(r, "HST"))
+        xa = _xg_proxy(_csv_num(r, "AS"), _csv_num(r, "AST"))
+        if xh is not None and xa is not None:
+            xg.append(xh + xa)
+    return {"goals": _avg(goals), "corners": _avg(corners), "cards": _avg(cards),
+            "fouls": _avg(fouls), "xg": _avg(xg), "matches": len(goals)}
+
+def referee_profile(rows, referee):
+    if not referee:
+        return None
+    wanted = norm_team(referee)
+    wanted_parts = [p for p in wanted.split() if len(p) > 2]
+    picked = []
+    for r in rows or []:
+        name = norm_team(r.get("Referee") or "")
+        if not name:
+            continue
+        if name == wanted or (wanted_parts and wanted_parts[-1] in name.split()):
+            picked.append(r)
+    if len(picked) < 3:
+        return None
+    cards, fouls, reds = [], [], []
+    for r in picked:
+        values = [_csv_num(r, k) for k in ("HY", "AY", "HR", "AR")]
+        if any(v is not None for v in values):
+            cards.append(sum(v for v in values if v is not None))
+        hf, af = _csv_num(r, "HF"), _csv_num(r, "AF")
+        if hf is not None and af is not None:
+            fouls.append(hf + af)
+        red_values = [_csv_num(r, "HR"), _csv_num(r, "AR")]
+        if any(v is not None for v in red_values):
+            reds.append(sum(v for v in red_values if v is not None))
+    return {"name": referee, "n": len(picked), "cards": _avg(cards), "fouls": _avg(fouls),
+            "reds": _avg(reds), "cards_over45": _pct([c > 4.5 for c in cards])}
 
 async def get_csv_rows(code, force=False):
     now = datetime.datetime.now(ZoneInfo("Europe/Madrid"))
     start_year = now.year if now.month >= 7 else now.year - 1
     season = str(start_year % 100).zfill(2) + str((start_year + 1) % 100).zfill(2)
-    cache_key = "auto-csv:" + season + ":" + code
+    cache_key = "auto-csv:v19:" + season + ":" + code
     hit = cache_get(cache_key, 12 * 3600)
     if hit and not force:
         return hit["data"]
@@ -670,7 +757,7 @@ async def get_csv_rows(code, force=False):
         if r.status_code >= 400:
             return any_hit["data"] if any_hit else []
         rows = list(csv.DictReader(io.StringIO(r.text)))
-        rows = [{k: v for k, v in row.items() if k in {"Date", "HomeTeam", "AwayTeam", "FTHG", "FTAG", "HS", "AS", "HC", "AC", "HY", "AY", "HR", "AR"}} for row in rows]
+        rows = [{k: v for k, v in row.items() if k in {"Date", "HomeTeam", "AwayTeam", "Referee", "FTHG", "FTAG", "HS", "AS", "HST", "AST", "HF", "AF", "HC", "AC", "HY", "AY", "HR", "AR"}} for row in rows]
         cache_set(cache_key, rows)
         return rows
     except Exception:
@@ -703,6 +790,79 @@ async def get_extra_csv_rows(code, force=False):
     except Exception:
         return any_hit["data"] if any_hit else []
 
+
+UNDERSTAT_LEAGUES = {
+    "soccer_spain_la_liga": "La_liga",
+    "soccer_epl": "EPL",
+    "soccer_germany_bundesliga": "Bundesliga",
+    "soccer_italy_serie_a": "Serie_A",
+    "soccer_france_ligue_one": "Ligue_1",
+}
+
+async def get_understat_teams(league):
+    code = UNDERSTAT_LEAGUES.get(league)
+    if not code:
+        return None
+    now = datetime.datetime.now(ZoneInfo("Europe/Madrid"))
+    season = now.year if now.month >= 7 else now.year - 1
+    cache_key = "understat:v19:" + code + ":" + str(season)
+    hit = cache_get(cache_key, 12 * 3600)
+    if hit:
+        return hit["data"]
+    any_hit = cache_get_any(cache_key)
+    try:
+        headers = {"User-Agent": "Mozilla/5.0 ValueStudio personal app"}
+        async with httpx.AsyncClient(timeout=20, follow_redirects=True, headers=headers) as client:
+            await client.get("https://understat.com/league/" + code + "/" + str(season))
+            r = await client.get("https://understat.com/getLeagueData/" + code + "/" + str(season),
+                                 headers={"X-Requested-With": "XMLHttpRequest", "Referer": "https://understat.com/league/" + code + "/" + str(season)})
+        if r.status_code >= 400:
+            return any_hit["data"] if any_hit else None
+        data = r.json()
+        teams = data.get("teams") or {}
+        if not teams:
+            return any_hit["data"] if any_hit else None
+        cache_set(cache_key, teams)
+        return teams
+    except Exception:
+        return any_hit["data"] if any_hit else None
+
+def understat_team_summary(teams, target, venue):
+    if not teams:
+        return None
+    titles = []
+    by_title = {}
+    for team in teams.values():
+        title = team.get("title") or team.get("name")
+        if title:
+            titles.append(title)
+            by_title[title] = team
+    matched = best_team_name(target, titles)
+    if not matched:
+        return None
+    history = (by_title.get(matched) or {}).get("history") or []
+    rows = []
+    for match in history:
+        if venue == "home" and match.get("h_a") != "h":
+            continue
+        if venue == "away" and match.get("h_a") != "a":
+            continue
+        try:
+            rows.append({"date": match.get("date") or "", "xg": float(match.get("xG")),
+                         "xga": float(match.get("xGA")),
+                         "npxg": float(match.get("npxG")) if match.get("npxG") is not None else None,
+                         "npxga": float(match.get("npxGA")) if match.get("npxGA") is not None else None})
+        except Exception:
+            continue
+    rows = sorted(rows, key=lambda x: x["date"], reverse=True)[:10]
+    if len(rows) < 3:
+        return None
+    return {"xg_for": _weighted_avg([r["xg"] for r in rows]),
+            "xg_against": _weighted_avg([r["xga"] for r in rows]),
+            "npxg_for": _weighted_avg([r["npxg"] for r in rows]),
+            "npxg_against": _weighted_avg([r["npxga"] for r in rows]),
+            "xg_n": len(rows), "xg_source": "Understat"}
+
 @app.get("/api/auto-stats")
 async def auto_stats(request: Request, league: str, home: str, away: str):
     require_auth(request)
@@ -711,6 +871,7 @@ async def auto_stats(request: Request, league: str, home: str, away: str):
         return {"source": "none", "data": {"supported": False, "reason": "Liga sin forma automática todavía"}}
     home_stats = away_stats = None
     home_extra = away_extra = None
+    league_avg = None
     sources = []
     if cfg.get("footballData") and KEYS.get("footballData"):
         try:
@@ -748,6 +909,8 @@ async def auto_stats(request: Request, league: str, home: str, away: str):
             csv_away, away_extra = csv_team_stats(rows, away_name, "away") if away_name else (None, None)
             home_stats = home_stats or csv_home
             away_stats = away_stats or csv_away
+            if cfg.get("csv"):
+                league_avg = csv_league_averages(rows)
             if home_extra or away_extra:
                 sources.append("córners y tarjetas automáticos" if cfg.get("csv") else "forma automática")
     if not home_stats and not away_stats:
@@ -758,6 +921,20 @@ async def auto_stats(request: Request, league: str, home: str, away: str):
             out.update(extra)
         return out
     home_out, away_out = merge(home_stats, home_extra), merge(away_stats, away_extra)
+    try:
+        understat_teams = await get_understat_teams(league)
+        home_xg = understat_team_summary(understat_teams, home, "home")
+        away_xg = understat_team_summary(understat_teams, away, "away")
+        if home_xg:
+            home_out.update(home_xg)
+        if away_xg:
+            away_out.update(away_xg)
+        if home_xg or away_xg:
+            sources.append("xG Understat")
+        elif home_out.get("xg_source") or away_out.get("xg_source"):
+            sources.append("xG estimado por tiros")
+    except Exception:
+        pass
     combined = {
         "over25": _avg([home_out.get("over25"), away_out.get("over25")]),
         "btts": _avg([home_out.get("btts"), away_out.get("btts")]),
@@ -768,7 +945,148 @@ async def auto_stats(request: Request, league: str, home: str, away: str):
         "cards_over45": _avg([home_out.get("cards_over45"), away_out.get("cards_over45")]),
     }
     return {"source": "api", "data": {"supported": True, "sources": sources,
-            "home": home_out, "away": away_out, "combined": combined}}
+            "home": home_out, "away": away_out, "combined": combined, "leagueAvg": league_avg}}
+
+
+def _formation_attack_score(formation):
+    try:
+        parts = [int(x) for x in str(formation or "").split("-") if x.strip().isdigit()]
+    except Exception:
+        return None
+    if len(parts) < 3:
+        return None
+    defenders, forwards = parts[0], parts[-1]
+    return round(max(0.0, min(1.0, 0.5 + (forwards - 2) * 0.16 - (defenders - 4) * 0.13)), 3)
+
+def _pct_value(value):
+    try:
+        return round(float(str(value).replace("%", "")) / 100.0, 4)
+    except Exception:
+        return None
+
+@app.get("/api/model-context")
+async def model_context(request: Request, league: str, home: str, away: str, date: str = ""):
+    require_auth(request)
+    out = {"supported": False, "fixtureId": None, "referee": None, "refereeProfile": None,
+           "lineups": {"confirmed": False, "home": None, "away": None},
+           "injuries": {"home": 0, "away": 0, "homeNames": [], "awayNames": []},
+           "predictions": None, "sources": []}
+    day = str(date or "")[:10]
+    if not day:
+        day = datetime.datetime.now(ZoneInfo("Europe/Madrid")).strftime("%Y-%m-%d")
+    fixture = None
+    if KEYS.get("apiFootball"):
+        try:
+            res = await cached_fetch("model-fixtures:v19:" + day, 6 * 3600, 0, "apiFootball",
+                "https://v3.football.api-sports.io/fixtures",
+                {"x-apisports-key": KEYS["apiFootball"]}, {"date": day, "timezone": "Europe/Madrid"})
+            rows = ((res.get("data") or {}).get("response") or [])
+            best, best_score = None, 0.0
+            for row in rows:
+                teams = row.get("teams") or {}
+                home_name = (teams.get("home") or {}).get("name") or ""
+                away_name = (teams.get("away") or {}).get("name") or ""
+                score = (_team_match_score(home, home_name) + _team_match_score(away, away_name)) / 2.0
+                if score > best_score:
+                    best, best_score = row, score
+            if best and best_score >= 0.62:
+                fixture = best
+        except Exception:
+            fixture = None
+    if fixture:
+        fixture_info = fixture.get("fixture") or {}
+        teams = fixture.get("teams") or {}
+        home_team = teams.get("home") or {}
+        away_team = teams.get("away") or {}
+        out["supported"] = True
+        out["fixtureId"] = fixture_info.get("id")
+        out["referee"] = fixture_info.get("referee")
+        out["kickoff"] = fixture_info.get("date")
+        out["sources"].append("API-Football")
+        fixture_id = out["fixtureId"]
+        kickoff = None
+        try:
+            kickoff = datetime.datetime.fromisoformat(str(fixture_info.get("date") or "").replace("Z", "+00:00"))
+        except Exception:
+            kickoff = None
+        now = datetime.datetime.now(datetime.timezone.utc)
+        if fixture_id and kickoff and kickoff <= now + datetime.timedelta(hours=3):
+            try:
+                res = await cached_fetch("model-lineups:v19:" + str(fixture_id), 600, 0, "apiFootball",
+                    "https://v3.football.api-sports.io/fixtures/lineups",
+                    {"x-apisports-key": KEYS["apiFootball"]}, {"fixture": fixture_id})
+                rows = ((res.get("data") or {}).get("response") or [])
+                parsed = {"confirmed": False, "home": None, "away": None}
+                for row in rows:
+                    team = row.get("team") or {}
+                    item = {"formation": row.get("formation"),
+                            "starters": len(row.get("startXI") or []),
+                            "substitutes": len(row.get("substitutes") or []),
+                            "attackScore": _formation_attack_score(row.get("formation"))}
+                    if team.get("id") == home_team.get("id") or _team_match_score(home, team.get("name") or "") >= 0.62:
+                        parsed["home"] = item
+                    elif team.get("id") == away_team.get("id") or _team_match_score(away, team.get("name") or "") >= 0.62:
+                        parsed["away"] = item
+                parsed["confirmed"] = bool(parsed["home"] and parsed["away"] and parsed["home"]["starters"] >= 11 and parsed["away"]["starters"] >= 11)
+                out["lineups"] = parsed
+                if parsed["confirmed"]:
+                    out["sources"].append("alineaciones")
+            except Exception:
+                pass
+        if fixture_id:
+            try:
+                res = await cached_fetch("model-injuries:v19:" + str(fixture_id), 6 * 3600, 0, "apiFootball",
+                    "https://v3.football.api-sports.io/injuries",
+                    {"x-apisports-key": KEYS["apiFootball"]}, {"fixture": fixture_id})
+                rows = ((res.get("data") or {}).get("response") or [])
+                injuries = {"home": 0, "away": 0, "homeNames": [], "awayNames": []}
+                for row in rows:
+                    team = row.get("team") or {}
+                    player = row.get("player") or {}
+                    name = player.get("name") or ""
+                    if team.get("id") == home_team.get("id") or _team_match_score(home, team.get("name") or "") >= 0.62:
+                        injuries["home"] += 1
+                        if name and len(injuries["homeNames"]) < 5:
+                            injuries["homeNames"].append(name)
+                    elif team.get("id") == away_team.get("id") or _team_match_score(away, team.get("name") or "") >= 0.62:
+                        injuries["away"] += 1
+                        if name and len(injuries["awayNames"]) < 5:
+                            injuries["awayNames"].append(name)
+                out["injuries"] = injuries
+                if rows:
+                    out["sources"].append("bajas")
+            except Exception:
+                pass
+            try:
+                res = await cached_fetch("predictions:" + str(fixture_id), 12 * 3600, 0, "apiFootball",
+                    "https://v3.football.api-sports.io/predictions",
+                    {"x-apisports-key": KEYS["apiFootball"]}, {"fixture": fixture_id})
+                rows = ((res.get("data") or {}).get("response") or [])
+                if rows:
+                    pred = (rows[0].get("predictions") or {})
+                    percent = pred.get("percent") or {}
+                    out["predictions"] = {
+                        "home": _pct_value(percent.get("home")),
+                        "draw": _pct_value(percent.get("draw")),
+                        "away": _pct_value(percent.get("away")),
+                        "underOver": pred.get("under_over"),
+                        "advice": pred.get("advice"),
+                    }
+                    out["sources"].append("predicción API-Football")
+            except Exception:
+                pass
+    cfg = AUTO_STATS_LEAGUES.get(league) or {}
+    if out.get("referee") and cfg.get("csv"):
+        try:
+            rows = await get_csv_rows(cfg["csv"])
+            profile = referee_profile(rows, out["referee"])
+            if profile:
+                out["refereeProfile"] = profile
+                out["supported"] = True
+                out["sources"].append("histórico árbitro")
+        except Exception:
+            pass
+    return {"source": "api" if out["supported"] else "none", "data": out}
 
 
 def _parse_result_date(value):
@@ -1005,7 +1323,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 @media(max-width:640px){body{padding-left:10px;padding-right:10px}.hero{display:block;padding:20px}.hero .primary{width:100%;margin-top:8px}.kpi-grid{grid-template-columns:repeat(2,1fr)}.action-grid{grid-template-columns:1fr 1fr}.action{min-height:132px;padding:15px}.form-grid{grid-template-columns:1fr 1fr}.preset-row{grid-template-columns:1fr 1fr}.league-actions{grid-template-columns:1fr}.toggle-row{grid-template-columns:1fr}.market-row{grid-template-columns:1fr}.nextgoal{grid-template-columns:repeat(3,1fr)}.vs-grid{grid-template-columns:1fr}.vs{margin:0 auto}.stat-cards{grid-template-columns:1fr}.pick-controls{grid-template-columns:1fr 1fr}.fixture-card{grid-template-columns:58px 1fr auto;padding:12px}.teams{font-size:16px}.odds-box .price{font-size:21px}.screen-head{align-items:flex-start}.brand span{display:none}}
 @media(min-width:920px){body{padding-left:238px;padding-bottom:34px}.bottom-nav{display:none}.side-nav{display:flex;flex-direction:column;gap:7px;position:fixed;left:0;top:0;bottom:0;width:218px;padding:84px 16px 18px;background:#081426;border-right:1px solid #1c2f4f;z-index:20}.side-nav button{text-align:left;background:transparent;color:#9db0cf;padding:13px 14px}.side-nav button.active{background:#12325f;color:#fff}.topbar{margin-left:-224px;padding-left:18px;padding-right:18px}}
 </style></head><body>
-<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 18</div></header>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 19</div></header>
 <nav class="side-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
@@ -1017,7 +1335,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 </nav>
 <main>
 <section id="screen-inicio" class="screen active">
-<div class="hero"><div><p class="eyebrow">SIN 1X2 · PROB. REAL ≥65%</p><h1>Tus 3 mejores picks del día</h1><p>Busco value con probabilidad real del 65% o más en goles, ambos marcan, hándicap, córners y tarjetas. El 1X2 solo se usa como referencia para calcular probabilidades, nunca como pick.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar 3 picks de hoy</button></div>
+<div class="hero"><div><p class="eyebrow">SIN 1X2 · MODELO FUERTE · CALIBRADA ≥65%</p><h1>Tus 3 mejores picks del día</h1><p>Busco value con probabilidad calibrada del 65% o más: mercado sin margen mezclado con modelo propio por mercado, xG, forma, alineaciones, bajas y árbitro. El 1X2 solo se usa como referencia para calcular probabilidades, nunca como pick.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar 3 picks de hoy</button></div>
 <div id="dailyPicksHome"></div>
 <div class="kpi-grid">
 <div class="kpi green"><b id="homeGreen">0</b><span>Value en mercados</span></div>
@@ -1122,8 +1440,8 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="action-grid" style="margin-bottom:12px"><button class="action" onclick="showScreen('explorador')"><span class="icon">◉</span><b>Explorador</b><span>Forma, H2H y últimos partidos.</span></button><button class="action" onclick="showScreen('alarmas')"><span class="icon">⚑</span><b>Alarmas</b><span>Avisos cuando aparezca value.</span></button></div>
 <div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
 <div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100" onchange="setBank(this.value)"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
-<div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas principales. 2. Elige 6 partidos y, si no salen 3 picks con probabilidad real del 65% o más, revisa hasta 10. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula forma en casa/fuera, Over 2.5, ambos marcan y, donde la fuente lo trae, córners y tarjetas. 5. Ordena solo picks sin 1X2 con probabilidad real ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
-<div class="panel"><details><summary>Ajustes y conexiones</summary><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 18: picks del día solo con probabilidad real del 65% o más. Mantiene control automático, cierre, CLV y rendimiento por mercado, liga, casa y estado.</p></details></div>
+<div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas principales. 2. Elige 6 partidos y, si no salen 3 picks con probabilidad calibrada del 65% o más, revisa hasta 10. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula modelo propio por mercado con forma ponderada, xG real en ligas top cuando responde o xG estimado por tiros, alineaciones confirmadas, bajas y árbitro con histórico si existe. 5. Mezcla mercado y modelo en una probabilidad calibrada y ordena solo picks sin 1X2 con calibrada ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
+<div class="panel"><details><summary>Ajustes y conexiones</summary><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 19: modelo fuerte con probabilidad propia calibrada por mercado, xG, alineaciones, bajas y árbitro. Mantiene picks calibrados ≥65%, control automático, cierre, CLV y rendimiento.</p></details></div>
 </section>
 </main>
 <nav class="bottom-nav">
@@ -1398,7 +1716,7 @@ function probabilityHtml(ev,lines,ref,leagueKey,delayed){
     +row('Marcadores',scores.slice(0,3).map(x=>val(x.h+'-'+x.a,x.p)).join(''))
     +'</div><h3 style="margin-top:14px">NextGoal · probabilidad de gol</h3>'+nextGoal
     +scenario
-    +'<p class="detail-note">Probabilidad 1X2 sin margen de la casa de referencia. Goles, ambos marcan y hándicap con modelo Poisson. Córners y tarjetas son estimación orientativa.</p>'
+    +'<p class="detail-note">Probabilidad 1X2 sin margen de la casa de referencia. Al actualizar mercados, la V19 mezcla mercado con modelo propio por mercado: Dixon-Coles para goles, binomial negativa para córners/tarjetas, xG, alineaciones, bajas y árbitro.</p>'
     +realButton+'</div>';
 }
 const SPAIN_BOOKS=new Set(['sport888','betsson','williamhill','winamax_es','betclic_es']);
@@ -1418,6 +1736,166 @@ function modelProbForMarket(item,marketKey,point,side){
     return win+loss>0?win/(win+loss):null;
   }
   return null;
+}
+
+
+function clampNum(x,min,max){return Math.max(min,Math.min(max,x));}
+function validNum(x){return x!==null&&x!==undefined&&isFinite(Number(x))?Number(x):null;}
+function avgValid(values){const v=(values||[]).map(validNum).filter(x=>x!==null);return v.length?v.reduce((a,b)=>a+b,0)/v.length:null;}
+function geoBlend(parts){
+  const valid=(parts||[]).filter(x=>validNum(x.value)!==null&&x.value>0&&x.weight>0);
+  if(!valid.length)return null;
+  const total=valid.reduce((a,x)=>a+x.weight,0);
+  return Math.exp(valid.reduce((a,x)=>a+Math.log(x.value)*x.weight,0)/total);
+}
+function arithBlend(parts){
+  const valid=(parts||[]).filter(x=>validNum(x.value)!==null&&x.weight>0);
+  if(!valid.length)return null;
+  const total=valid.reduce((a,x)=>a+x.weight,0);
+  return valid.reduce((a,x)=>a+Number(x.value)*x.weight,0)/total;
+}
+function logit(p){p=clampNum(p,0.001,0.999);return Math.log(p/(1-p));}
+function invLogit(x){return 1/(1+Math.exp(-x));}
+function nbOver(lambda,line,r){
+  if(!(lambda>0)||!(r>0))return poissonOver(lambda,line);
+  const p=r/(r+lambda);let pmf=Math.pow(p,r),under=pmf;
+  for(let k=1;k<=Math.floor(line);k++){pmf*=((k-1+r)/k)*(lambda/(r+lambda));under+=pmf;}
+  return clampNum(1-under,0,1);
+}
+function normalCdf(z){
+  const t=1/(1+0.2316419*Math.abs(z));
+  const d=0.3989423*Math.exp(-z*z/2);
+  const prob=d*t*(0.3193815+t*(-0.3565638+t*(1.781478+t*(-1.821256+t*1.330274))));
+  return z>0?1-prob:prob;
+}
+function scoreMatrix(lh,la){
+  const ph=poissonPmf(lh,10),pa=poissonPmf(la,10),rho=-0.08,matrix=[];
+  let total=0;
+  for(let h=0;h<=10;h++){matrix[h]=[];for(let a=0;a<=10;a++){
+    let tau=1;
+    if(h===0&&a===0)tau=1-lh*la*rho;
+    else if(h===0&&a===1)tau=1+lh*rho;
+    else if(h===1&&a===0)tau=1+la*rho;
+    else if(h===1&&a===1)tau=1-rho;
+    const prob=Math.max(0,ph[h]*pa[a]*tau);matrix[h][a]=prob;total+=prob;
+  }}
+  if(total>0)for(let h=0;h<=10;h++)for(let a=0;a<=10;a++)matrix[h][a]/=total;
+  return matrix;
+}
+function buildStrongModel(item){
+  if(!item)return null;
+  if(!item.model)item.model=modelMetrics(item.ev,item.lines,item.leagueKey);
+  const m=item.model;if(!m)return null;
+  const stats=item.autoStats&&item.autoStats.supported?item.autoStats:null;
+  const home=(stats&&stats.home)||{},away=(stats&&stats.away)||{},combined=(stats&&stats.combined)||{};
+  const ctx=item.modelContext||{};
+  const formHome=(validNum(home.gf_weighted??home.gf)!==null&&validNum(away.ga_weighted??away.ga)!==null)?(Number(home.gf_weighted??home.gf)+Number(away.ga_weighted??away.ga))/2:null;
+  const formAway=(validNum(away.gf_weighted??away.gf)!==null&&validNum(home.ga_weighted??home.ga)!==null)?(Number(away.gf_weighted??away.gf)+Number(home.ga_weighted??home.ga))/2:null;
+  const xgHome=(validNum(home.xg_for)!==null&&validNum(away.xg_against)!==null)?(Number(home.xg_for)+Number(away.xg_against))/2:null;
+  const xgAway=(validNum(away.xg_for)!==null&&validNum(home.xg_against)!==null)?(Number(away.xg_for)+Number(home.xg_against))/2:null;
+  const xgSource=home.xg_source||away.xg_source||null;
+  const xgWeight=xgSource==='Understat'?0.30:(xgSource?0.20:0);
+  let lh=geoBlend([{value:m.lh,weight:0.42},{value:formHome,weight:0.30},{value:xgHome,weight:xgWeight}])||m.lh;
+  let la=geoBlend([{value:m.la,weight:0.42},{value:formAway,weight:0.30},{value:xgAway,weight:xgWeight}])||m.la;
+  const lineups=ctx.lineups||{};
+  if(lineups.confirmed){
+    const hs=validNum(lineups.home&&lineups.home.attackScore),as=validNum(lineups.away&&lineups.away.attackScore);
+    if(hs!==null)lh*=1+(hs-0.5)*0.06;
+    if(as!==null)la*=1+(as-0.5)*0.06;
+  }
+  const injuries=ctx.injuries||{home:0,away:0};
+  const injHome=clampNum(Number(injuries.home)||0,0,8),injAway=clampNum(Number(injuries.away)||0,0,8);
+  lh*=1-Math.min(0.06,injHome*0.015)+Math.min(0.04,injAway*0.010);
+  la*=1-Math.min(0.06,injAway*0.015)+Math.min(0.04,injHome*0.010);
+  lh=clampNum(lh,0.15,3.8);la=clampNum(la,0.15,3.8);
+  const matrix=scoreMatrix(lh,la);
+  let matrixBtts=0;for(let h=1;h<=10;h++)for(let a=1;a<=10;a++)matrixBtts+=matrix[h][a];
+  const bttsShift=validNum(combined.btts)!==null?clampNum((Number(combined.btts)-matrixBtts)*0.35,-0.04,0.04):0;
+  const teamCorners=(validNum(home.corners_for)!==null&&validNum(away.corners_against)!==null&&validNum(away.corners_for)!==null&&validNum(home.corners_against)!==null)
+    ?(Number(home.corners_for)+Number(away.corners_against)+Number(away.corners_for)+Number(home.corners_against))/2:null;
+  let cornersLambda=arithBlend([{value:m.cornersLambda,weight:0.35},{value:teamCorners,weight:0.65}])||m.cornersLambda;
+  if(lineups.confirmed){
+    const attack=avgValid([lineups.home&&lineups.home.attackScore,lineups.away&&lineups.away.attackScore]);
+    if(attack!==null)cornersLambda*=1+(attack-0.5)*0.05;
+  }
+  cornersLambda=clampNum(cornersLambda,6.5,15.5);
+  const teamCards=(validNum(home.cards_for)!==null&&validNum(away.cards_for)!==null)?Number(home.cards_for)+Number(away.cards_for):validNum(combined.cards);
+  const fouls=(validNum(home.fouls_for)!==null&&validNum(away.fouls_for)!==null)?Number(home.fouls_for)+Number(away.fouls_for):null;
+  const refereeProfile=ctx.refereeProfile||null;
+  const cardsLambda=clampNum(arithBlend([
+    {value:m.cardsLambda,weight:0.25},{value:teamCards,weight:0.35},
+    {value:fouls!==null?fouls*0.185:null,weight:0.15},
+    {value:refereeProfile?refereeProfile.cards:null,weight:0.25}
+  ])||m.cardsLambda,2.2,8.5);
+  const redLambda=clampNum(validNum(refereeProfile&&refereeProfile.reds)??0.14,0.03,0.45);
+  const yellowLambda=Math.max(1.8,cardsLambda-redLambda);
+  let quality=0.35;
+  if(stats&&(home.n||away.n))quality+=0.20;
+  if(xgSource==='Understat')quality+=0.18;else if(xgSource)quality+=0.10;
+  if(refereeProfile&&refereeProfile.n>=5)quality+=0.12;
+  if(lineups.confirmed)quality+=0.10;
+  if(injHome||injAway)quality+=0.05;
+  quality=clampNum(quality,0.25,1);
+  const notes=[];
+  if(xgHome!==null&&xgAway!==null)notes.push('xG '+(xgSource||'')+' '+xgHome.toFixed(2)+' - '+xgAway.toFixed(2));
+  if(formHome!==null&&formAway!==null)notes.push('forma '+formHome.toFixed(2)+' - '+formAway.toFixed(2));
+  if(ctx.referee)notes.push('árbitro '+ctx.referee+(refereeProfile?' · '+Number(refereeProfile.cards||0).toFixed(1)+' tarjetas/partido':' · sin histórico'));
+  if(lineups.confirmed)notes.push('alineaciones confirmadas '+(lineups.home.formation||'')+' vs '+(lineups.away.formation||''));
+  else notes.push('alineaciones aún no confirmadas');
+  if(injHome||injAway)notes.push('bajas '+injHome+' - '+injAway);
+  return {lh,la,total:lh+la,matrix,bttsShift,cornersLambda,cardsLambda,yellowLambda,redLambda,
+    quality,xgHome,xgAway,xgSource,formHome,formAway,referee:ctx.referee||null,refereeProfile,
+    lineups,injuries:{home:injHome,away:injAway},notes,marketLh:m.lh,marketLa:m.la};
+}
+function strongModelProb(model,marketKey,point,side){
+  if(!model)return null;
+  if(marketKey==='alternate_totals_corners'){const p=nbOver(model.cornersLambda,point,28);return side==='A'?p:1-p;}
+  if(marketKey==='alternate_totals_cards'){
+    if(point>10){
+      const mean=10*model.yellowLambda+25*model.redLambda;
+      const sd=Math.sqrt(100*model.yellowLambda+625*model.redLambda+20);
+      const p=1-normalCdf((point+0.5-mean)/sd);return side==='A'?p:1-p;
+    }
+    const p=nbOver(model.cardsLambda,point,10);return side==='A'?p:1-p;
+  }
+  const matrix=model.matrix||scoreMatrix(model.lh,model.la);
+  let prob=0,push=0,loss=0;
+  for(let h=0;h<=10;h++)for(let a=0;a<=10;a++){
+    const p=matrix[h][a];
+    if(marketKey==='totals'){if(h+a>point)prob+=p;else loss+=p;}
+    else if(marketKey==='btts'){if(h>0&&a>0)prob+=p;else loss+=p;}
+    else if(marketKey==='spreads'){
+      const diff=(side==='A'?h-a:a-h)+point;
+      if(diff>0)prob+=p;else if(diff===0)push+=p;else loss+=p;
+    }
+  }
+  if(marketKey==='btts')prob=clampNum(prob+(model.bttsShift||0),0.01,0.99);
+  if(marketKey==='spreads')return prob+loss>0?prob/(prob+loss):null;
+  return side==='A'?prob:1-prob;
+}
+function calibrateProb(fair,own,market,quality){
+  if(validNum(fair)===null)return own;
+  if(validNum(own)===null)return fair;
+  const baseWeight=market==='Tarjetas'?0.40:market==='Córners'?0.38:market==='Goles'?0.34:market==='Hándicap'?0.32:0.30;
+  const weight=baseWeight*clampNum(0.55+0.45*(quality||0.5),0.55,1);
+  let calibrated=invLogit((1-weight)*logit(fair)+weight*logit(own));
+  calibrated=0.5+(calibrated-0.5)*0.97;
+  const maxDiff=(market==='Tarjetas'||market==='Córners')?0.11:0.09;
+  return clampNum(calibrated,Math.max(0.01,fair-maxDiff),Math.min(0.99,fair+maxDiff));
+}
+function modelQualityLabel(q){
+  q=Number(q)||0;
+  return q>=0.85?'alta':q>=0.68?'media-alta':q>=0.52?'media':'baja';
+}
+function renderStrongModel(p){
+  const model=p&&p.strongModel;
+  if(!model)return '';
+  const notes=(model.notes||[]).map(x=>'<span class="pick-tag">'+esc(x)+'</span>').join('');
+  return '<div class="auto-stats"><h4>Modelo fuerte V19 · calidad '+esc(modelQualityLabel(model.quality))+' ('+Math.round((model.quality||0)*100)+'%)</h4>'
+    +'<div class="pick-meta">Mercado <b>'+pctFmt(p.fair,1)+'</b> · modelo propio <b>'+pctFmt(p.modelProb,1)+'</b> · calibrada <b>'+pctFmt(p.calibratedProb,1)+'</b></div>'
+    +'<div class="pick-meta" style="margin-top:6px">Goles esperados modelo '+Number(model.lh).toFixed(2)+' - '+Number(model.la).toFixed(2)
+    +' · córners '+Number(model.cornersLambda).toFixed(1)+' · tarjetas '+Number(model.cardsLambda).toFixed(1)+'</div>'
+    +(notes?'<div class="pick-tags">'+notes+'</div>':'')+'</div>';
 }
 
 let lastDailyData=null;
@@ -1467,10 +1945,12 @@ function isBetfairPick(p){
 }
 function executionInfo(p){
   p=p||{};
-  const fair=Number(p.fair),price=Number(p.price);
+  const marketFair=Number(p.fair),price=Number(p.price);
+  const fair=validNum(p.calibratedProb)!==null?Number(p.calibratedProb):marketFair;
   const exchange=isBetfairPick(p);
   const effective=Number(p.effectivePrice)||(exchange?1+(price-1)*0.98:price);
-  const edge=(p.edge===null||p.edge===undefined||!isFinite(Number(p.edge)))?(fair*effective-1):Number(p.edge);
+  const marketEdge=(p.edge===null||p.edge===undefined||!isFinite(Number(p.edge)))?(marketFair*effective-1):Number(p.edge);
+  const edge=validNum(p.calibratedEdge)!==null?Number(p.calibratedEdge):(fair*effective-1);
   const targetEdge=edge>=0.03?0.02:0.03;
   const minPrice=Number(p.minPrice)||minPriceForEdge(fair,targetEdge,exchange);
   const fresh=freshnessInfo(p.updated);
@@ -1495,20 +1975,17 @@ function executionInfo(p){
     stakePct=Math.min(p.status==='VALUE'?0.015:0.0075,fullKelly*factor);
   }
   const stakeEuros=getBank()*stakePct;
-  return {fair,price,effective,edge,targetEdge,minPrice,fairPrice:fair>0?1/fair:null,fresh,executableBook,verdict,verdictCls,action,stakePct,stakeEuros};
+  return {fair,marketFair,price,effective,edge,marketEdge,targetEdge,minPrice,fairPrice:fair>0?1/fair:null,fresh,executableBook,verdict,verdictCls,action,stakePct,stakeEuros};
 }
 function pickExplanation(p,ex){
   ex=ex||executionInfo(p);
   const parts=[];
-  parts.push('La referencia marca '+pctFmt(ex.fair,1)+' (cuota justa '+fmtOdds(ex.fairPrice)+') y '+String(p.book||'la casa')+' paga '+fmtOdds(ex.price)+'; por eso sale '+fmtSignedPct(ex.edge)+' de value.');
-  if(Number(p.secondSpainEdge)>=0.03)parts.push('Otra casa española también está por encima, así que no parece una cuota suelta.');
+  parts.push('Mercado '+pctFmt(ex.marketFair,1)+', modelo propio '+(validNum(p.modelProb)!==null?pctFmt(Number(p.modelProb),1):'sin dato')+' y probabilidad calibrada '+pctFmt(ex.fair,1)+' (cuota justa '+fmtOdds(ex.fairPrice)+'). '+String(p.book||'la casa')+' paga '+fmtOdds(ex.price)+', así que el value calibrado es '+fmtSignedPct(ex.edge)+'.');
+  if(Number(p.secondSpainEdge)>=0.03)parts.push('Otra casa española también está por encima del mercado, así que no parece una cuota suelta.');
   else if(p.reason)parts.push(String(p.reason)+'.');
-  if(p.modelProb!==null&&p.modelProb!==undefined&&isFinite(Number(p.modelProb))){
-    if(Number(p.modelProb)<ex.fair-0.08)parts.push('Ojo: el modelo da '+pctFmt(Number(p.modelProb),1)+', menos que la referencia.');
-    else if(Number(p.modelProb)>=ex.fair-0.03)parts.push('El modelo no lo contradice.');
-  }
-  if((p.autoSupport||0)>1)parts.push('La forma automática apoya este pick.');
-  else if((p.autoSupport||0)<-1)parts.push('La forma automática va en contra, así que baja el stake o espera.');
+  if(validNum(p.modelProb)!==null&&Number(p.modelProb)<ex.marketFair-0.08)parts.push('Ojo: el modelo propio va bastante por debajo del mercado.');
+  else if(validNum(p.modelProb)!==null&&Number(p.modelProb)>=ex.marketFair+0.03)parts.push('El modelo propio ve más probabilidad que el mercado.');
+  if(p.strongModel&&p.strongModel.notes&&p.strongModel.notes.length)parts.push('Datos usados: '+p.strongModel.notes.join(' · ')+'.');
   if(ex.fresh.stale)parts.push('La cuota vista es muy antigua: no entres sin actualizar.');
   else if(ex.fresh.unknown)parts.push('La fuente no informa la hora de esta cuota: confírmala en la casa.');
   return parts.join(' ');
@@ -1526,6 +2003,7 @@ function dailyBankRow(){
 function analyseMarketEvent(ev,item){
   if(!ev||!ev.bookmakers)return [];
   if(item&&!item.model)item.model=modelMetrics(item.ev,item.lines,item.leagueKey);
+  if(item&&!item.strongModel)item.strongModel=buildStrongModel(item);
   const pairs=new Map(),offers=new Map();
   const priority=k=>k==='pinnacle'?0:k==='sbobet'?1:k==='betfair_ex_eu'?2:k==='matchbook'?3:4;
   const addOffer=(selKey,price,book,updated)=>{
@@ -1577,7 +2055,8 @@ function analyseMarketEvent(ev,item){
       const label=side==='A'?pair.labelA:pair.labelB;
       const fair=side==='A'?pair.fairA:pair.fairB;
       const pointForModel=pair.marketKey==='spreads'?(side==='A'?pair.point:-pair.point):pair.point;
-      const modelProb=modelProbForMarket(item,pair.marketKey,pointForModel,side);
+      const modelProb=item&&item.strongModel?strongModelProb(item.strongModel,pair.marketKey,pointForModel,side):modelProbForMarket(item,pair.marketKey,pointForModel,side);
+      const calibratedProb=calibrateProb(fair,modelProb,pair.market,item&&item.strongModel?item.strongModel.quality:0.45);
       const list=(offers.get(pair.key+'|'+side)||[]).slice().sort((a,b)=>{
         const d=b.effective-a.effective;if(Math.abs(d)>1e-9)return d;
         const pa=SPAIN_BOOKS.has(a.key)?0:a.key==='betfair_ex_eu'?1:2;
@@ -1614,18 +2093,22 @@ function analyseMarketEvent(ev,item){
       }else if(headEdge!==null&&headEdge>=0.015){
         status='CERCA';cls='';reason='Cerca de value, todavía no claro';
       }
-      let score=(cls==='ok'?100:cls==='warn'?65:status==='CERCA'?35:0)+Math.min(Math.max(headEdge||0,0),0.12)*220+fair*10+(pair.confidence||0.8)*5+freshnessInfo(head.updated).score;
+      const calibratedEdge=calibratedProb*head.effective-1;
+      const ownEdge=modelProb!==null?modelProb*head.effective-1:null;
+      if(status==='VALUE'&&calibratedEdge<0.015){status='REVISAR';cls='warn';reason='Mercado da value, modelo propio no lo confirma';}
+      else if(status==='CERCA'&&calibratedEdge>=0.03&&fair>=0.58){status='MODELO';cls='warn';reason='Mercado cerca y modelo propio ve value';}
+      let score=(cls==='ok'?100:cls==='warn'?65:status==='CERCA'?35:0)+Math.min(Math.max(calibratedEdge||0,0),0.12)*220+calibratedProb*10+(pair.confidence||0.8)*5+freshnessInfo(head.updated).score;
       if(headEdge>0.12)score-=10;
       if(cls==='warn'&&head===best&&!SPAIN_BOOKS.has(head.key)&&head.key!=='betfair_ex_eu')score-=15;
-      if(modelProb!==null&&fair-modelProb>0.08)score-=Math.min(12,(fair-modelProb-0.08)*80);
+      score+=clampNum((calibratedProb-fair)*160,-14,14)+((item&&item.strongModel?item.strongModel.quality:0.45)*4);
       const selection=pair.market==='Ambos marcan'?'Ambos marcan '+label:pair.market==='Hándicap'?'Hándicap '+label:pair.market+' '+label;
       picks.push({
         id:(ev.id||'')+'|'+pair.key+'|'+side,eventId:ev.id||'',
         match:ev.home_team+' - '+ev.away_team,home:ev.home_team,away:ev.away_team,
         league:item?item.league:'',leagueKey:item?item.leagueKey:'',date:ev.commence_time||(item?item.ev.commence_time:''),
-        market:pair.market,marketKey:pair.marketKey,point:pair.point,side,handicapPoint:pair.marketKey==='spreads'?(side==='A'?pair.point:-pair.point):null,selection,label,fair,modelProb,price:head.price,effectivePrice:head.effective,book:head.book,bookKey:head.key,updated:head.updated||null,
+        market:pair.market,marketKey:pair.marketKey,point:pair.point,side,handicapPoint:pair.marketKey==='spreads'?(side==='A'?pair.point:-pair.point):null,selection,label,fair,modelProb,calibratedProb,calibratedEdge,ownEdge,modelQuality:item&&item.strongModel?item.strongModel.quality:null,strongModel:item?item.strongModel||null:null,price:head.price,effectivePrice:head.effective,book:head.book,bookKey:head.key,updated:head.updated||null,
         edge:headEdge,spainEdge,secondSpainEdge,betfairEdge,generalEdge,status,reason,cls,score,
-        fairPrice:1/fair,minPrice:minPriceForEdge(fair,headEdge>=0.03?0.02:0.03,head.exchange),correlationGroup:correlationGroup(pair.market),
+        fairPrice:1/calibratedProb,minPrice:minPriceForEdge(calibratedProb,calibratedEdge>=0.03?0.02:0.03,head.exchange),correlationGroup:correlationGroup(pair.market),
         secondSpainPrice:secondSpain?secondSpain.price:null,secondSpainBook:secondSpain?secondSpain.book:null,betfairPrice:betfair?betfair.price:null,
         refBook:pair.book,confidence:pair.confidence,autoStats:item?item.autoStats||null:null,
         offersSummary:list.filter(o=>SPAIN_BOOKS.has(o.key)||o.key==='betfair_ex_eu'||priority(o.key)<4).map(o=>({key:o.key,book:o.book,price:o.price,effective:o.effective,updated:o.updated||null}))
@@ -1637,7 +2120,7 @@ function analyseMarketEvent(ev,item){
 function marketPickButton(p,cls){
   const ex=executionInfo(p);
   const tracked=isPickTracked(p);
-  return '<button class="'+cls+'" '+(tracked?'disabled ':'')+'onclick="savePick(this)" data-match="'+esc(p.match)+'" data-league="'+esc(p.league)+'" data-leaguekey="'+esc(p.leagueKey||'')+'" data-eventid="'+esc(p.eventId||'')+'" data-home="'+esc(p.home||'')+'" data-away="'+esc(p.away||'')+'" data-market="'+esc(p.market||'')+'" data-marketkey="'+esc(p.marketKey||'')+'" data-point="'+(p.point===null||p.point===undefined?'':p.point)+'" data-side="'+esc(p.side||'')+'" data-handicap="'+(p.handicapPoint===null||p.handicapPoint===undefined?'':p.handicapPoint)+'" data-selection="'+esc(p.selection)+'" data-odds="'+p.price+'" data-book="'+esc(p.book)+'" data-bookkey="'+esc(p.bookKey||'')+'" data-refbook="'+esc(p.refBook||'')+'" data-fair="'+p.fair+'" data-edge="'+p.edge+'" data-date="'+esc(p.date||'')+'" data-status="'+esc(p.status||'')+'" data-minprice="'+(ex.minPrice||'')+'" data-stake="'+ex.stakeEuros.toFixed(2)+'" data-updated="'+(p.updated||'')+'">'+(tracked?'En seguimiento ✓':'Guardar pick')+'</button>';
+  return '<button class="'+cls+'" '+(tracked?'disabled ':'')+'onclick="savePick(this)" data-match="'+esc(p.match)+'" data-league="'+esc(p.league)+'" data-leaguekey="'+esc(p.leagueKey||'')+'" data-eventid="'+esc(p.eventId||'')+'" data-home="'+esc(p.home||'')+'" data-away="'+esc(p.away||'')+'" data-market="'+esc(p.market||'')+'" data-marketkey="'+esc(p.marketKey||'')+'" data-point="'+(p.point===null||p.point===undefined?'':p.point)+'" data-side="'+esc(p.side||'')+'" data-handicap="'+(p.handicapPoint===null||p.handicapPoint===undefined?'':p.handicapPoint)+'" data-selection="'+esc(p.selection)+'" data-odds="'+p.price+'" data-book="'+esc(p.book)+'" data-bookkey="'+esc(p.bookKey||'')+'" data-refbook="'+esc(p.refBook||'')+'" data-fair="'+(p.calibratedProb??p.fair)+'" data-edge="'+(p.calibratedEdge??p.edge)+'" data-marketfair="'+p.fair+'" data-modelprob="'+(p.modelProb??'')+'" data-modelquality="'+(p.modelQuality??'')+'" data-date="'+esc(p.date||'')+'" data-status="'+esc(p.status||'')+'" data-minprice="'+(ex.minPrice||'')+'" data-stake="'+ex.stakeEuros.toFixed(2)+'" data-updated="'+(p.updated||'')+'">'+(tracked?'En seguimiento ✓':'Guardar pick')+'</button>';
 }
 function fmtSignedPct(e){return e===null||e===undefined||!isFinite(e)?'—':(e>=0?'+':'')+(e*100).toFixed(1)+'%';}
 function renderMarketValueList(item){
@@ -1646,19 +2129,27 @@ function renderMarketValueList(item){
   const interesting=picks.filter(p=>p.edge>=0.015);
   const shown=(interesting.length?interesting:picks.slice(0,3)).slice(0,8);
   const cards=shown.map(p=>'<div class="market-value '+p.cls+'"><div class="market-value-head"><div><div class="pick-market">'+esc(p.market)+'</div><b>'+esc(p.selection)+'</b></div><span class="badge '+(p.cls==='ok'?'value':p.cls==='warn'?'review':'')+'">'+esc(p.status)+' '+fmtSignedPct(p.edge)+'</span></div>'
-    +'<div class="pick-numbers"><div><span>Cuota</span><b>'+Number(p.price).toFixed(2)+'</b></div><div><span>Prob. real</span><b>'+pctFmt(p.fair,1)+'</b></div><div><span>Value</span><b>'+fmtSignedPct(p.edge)+'</b></div></div>'
-    +'<div class="pick-meta">'+esc(p.book)+' · referencia '+esc(p.refBook)+(p.modelProb!==null?' · modelo '+pctFmt(p.modelProb,1):'')+'</div>'
+    +'<div class="pick-numbers"><div><span>Cuota</span><b>'+Number(p.price).toFixed(2)+'</b></div><div><span>Calibrada</span><b>'+pctFmt(p.calibratedProb??p.fair,1)+'</b></div><div><span>Value</span><b>'+fmtSignedPct(p.calibratedEdge??p.edge)+'</b></div></div>'
+    +'<div class="pick-meta">'+esc(p.book)+' · referencia '+esc(p.refBook)+' · mercado '+pctFmt(p.fair,1)+(p.modelProb!==null?' · modelo '+pctFmt(p.modelProb,1):'')+'</div>'
     +(p.edge>=0.015?executionHtml(p):'')
     +(p.edge>=0.015?marketPickButton(p,'ghost'):'')+'</div>').join('');
   const all=picks.slice().sort((a,b)=>a.market.localeCompare(b.market)||b.edge-a.edge).map(p=>'<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid #22385e"><span>'+esc(p.selection)+'</span><span class="'+p.cls+'"><b>'+p.price+'</b> · '+pctFmt(p.fair,1)+' · '+fmtSignedPct(p.edge)+'</span></div>').join('');
   return '<h3>Value en mercados · sin 1X2</h3>'+(interesting.length?'':'<p class="warn">No hay value claro en este partido. Te muestro las opciones más cercanas.</p>')
     +'<div class="market-value-list">'+cards+'</div>'
-    +'<details class="league-picker"><summary>Ver todas las líneas comprobadas ('+picks.length+')</summary><div style="margin-top:10px">'+all+'</div><p class="detail-note">Probabilidad real sin margen de la casa de referencia. En tarjetas, una línea con “pts” es de puntos de amonestación, no número de tarjetas.</p></details>';
+    +'<details class="league-picker"><summary>Ver todas las líneas comprobadas ('+picks.length+')</summary><div style="margin-top:10px">'+all+'</div><p class="detail-note">Probabilidad calibrada: mercado sin margen mezclado con modelo propio. En tarjetas, una línea con “pts” es de puntos de amonestación, no número de tarjetas.</p></details>';
 }
 function renderRealMarkets(ev,item){
   const picks=analyseMarketEvent(ev,item);
   if(item)item.marketPicks=picks;
   return renderMarketValueList(item||{ev,league:'',marketPicks:picks});
+}
+async function loadModelInputs(item){
+  if(!item)return;
+  const jobs=[];
+  if(!item.autoStats)jobs.push(api('/api/auto-stats?league='+encodeURIComponent(item.leagueKey)+'&home='+encodeURIComponent(item.ev.home_team)+'&away='+encodeURIComponent(item.ev.away_team)).then(r=>{item.autoStats=r.data;}).catch(()=>{item.autoStats=null;}));
+  if(!item.modelContext)jobs.push(api('/api/model-context?league='+encodeURIComponent(item.leagueKey)+'&home='+encodeURIComponent(item.ev.home_team)+'&away='+encodeURIComponent(item.ev.away_team)+'&date='+encodeURIComponent(madridDateKey(item.ev.commence_time||Date.now()))).then(r=>{item.modelContext=r.data;}).catch(()=>{item.modelContext=null;}));
+  if(jobs.length)await Promise.all(jobs);
+  item.strongModel=buildStrongModel(item);
 }
 async function loadRealMarkets(btn){
   if(!btn||btn.dataset.loaded)return;
@@ -1666,8 +2157,11 @@ async function loadRealMarkets(btn){
   const box=btn.parentElement.querySelector('.realMarkets');
   btn.disabled=true;box.innerHTML='<div class="loading">Comprobando todos los mercados…</div>';
   try{
-    const res=await api('/api/event-markets?league='+encodeURIComponent(btn.dataset.league)+'&event='+encodeURIComponent(btn.dataset.event));
     const item=(lastAnalysed||[]).find(x=>String(x.ev.id)===String(btn.dataset.event));
+    const [res]=await Promise.all([
+      api('/api/event-markets?league='+encodeURIComponent(btn.dataset.league)+'&event='+encodeURIComponent(btn.dataset.event)),
+      loadModelInputs(item)
+    ]);
     box.innerHTML=renderRealMarkets(res.data,item);
     loadStatus(0);
   }catch(e){box.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
@@ -1719,7 +2213,7 @@ function normKey(s){
 }
 const DAILY_MIN_FAIR=0.65;
 function selectTopDailyPicks(allPicks){
-  let pool=(allPicks||[]).filter(p=>p.fair>=DAILY_MIN_FAIR&&p.fair<=0.92&&p.price>=1.10&&p.price<=2.10&&p.edge>=0.005);
+  let pool=(allPicks||[]).filter(p=>(p.calibratedProb??p.fair)>=DAILY_MIN_FAIR&&(p.calibratedProb??p.fair)<=0.92&&p.fair>=0.58&&p.price>=1.10&&p.price<=2.10&&(p.calibratedEdge??p.edge)>=0.005);
   const seen=new Set();
   pool=pool.filter(p=>{
     const key=normKey(p.match)+'|'+normKey(p.market)+'|'+normKey(p.selection);
@@ -1735,7 +2229,7 @@ function selectTopDailyPicks(allPicks){
       const teamExposure=[p.home,p.away].filter(t=>usedTeams.has(normKey(t))).length;
       const group=p.correlationGroup||correlationGroup(p.market);
       const adjusted=p.score
-        -(p.fair>0.78?(p.fair-0.78)*160:0)
+        -(((p.calibratedProb??p.fair)>0.78)?((p.calibratedProb??p.fair)-0.78)*160:0)
         -(marketCount[p.market]||0)*7
         -(groupCount[group]||0)*5
         -(leagueCount[p.leagueKey||p.league]||0)*4
@@ -1787,6 +2281,7 @@ function autoTeamLine(label,x){
   return '<div class="auto-team"><b>'+esc(label)+'</b> · '+esc(x.form||'')+'<br>'
     +'Goles '+Number(x.gf||0).toFixed(2)+' a favor · '+Number(x.ga||0).toFixed(2)+' en contra<br>'
     +'Over 2.5 <b>'+pctFmt(x.over25)+'</b> · Ambos marcan <b>'+pctFmt(x.btts)+'</b>'
+    +(x.xg_for!==null&&x.xg_for!==undefined?'<br>xG '+esc(x.xg_source||'')+' <b>'+Number(x.xg_for).toFixed(2)+'</b> a favor · <b>'+Number(x.xg_against||0).toFixed(2)+'</b> en contra':'')
     +(x.corners!==null&&x.corners!==undefined?'<br>Córners totales <b>'+Number(x.corners).toFixed(1)+'</b> · Tarjetas <b>'+Number(x.cards||0).toFixed(1)+'</b>':'')
     +'<div class="muted">Últimos '+x.n+' en esta condición</div></div>';
 }
@@ -1816,9 +2311,10 @@ function dailyPickCard(p,rank){
   return '<article class="daily-pick '+p.cls+'"><div class="rank">'+rank+'</div><div class="pick-market">'+esc(p.market)+' · '+esc(p.status)+'</div>'
     +'<h3>'+esc(p.match)+'</h3><div class="pick-meta">'+esc(when)+' · '+esc(p.league)+'</div>'
     +'<div class="pick-selection">'+esc(p.selection)+'</div>'
-    +'<div class="pick-numbers four"><div><span>Cuota</span><b>'+fmtOdds(p.price)+'</b></div><div><span>Mínima</span><b>'+fmtOdds(ex.minPrice)+'</b></div><div><span>Prob. real</span><b>'+pctFmt(p.fair,1)+'</b></div><div><span>Value</span><b>'+fmtSignedPct(p.edge)+'</b></div></div>'
-    +'<div class="pick-meta">'+esc(p.book)+' · referencia '+esc(p.refBook)+'</div>'
+    +'<div class="pick-numbers four"><div><span>Cuota</span><b>'+fmtOdds(p.price)+'</b></div><div><span>Mínima</span><b>'+fmtOdds(ex.minPrice)+'</b></div><div><span>Calibrada</span><b>'+pctFmt(p.calibratedProb??p.fair,1)+'</b></div><div><span>Value</span><b>'+fmtSignedPct(p.calibratedEdge??p.edge)+'</b></div></div>'
+    +'<div class="pick-meta">'+esc(p.book)+' · referencia '+esc(p.refBook)+' · mercado '+pctFmt(p.fair,1)+' · modelo '+pctFmt(p.modelProb,1)+'</div>'
     +executionHtml(p)
+    +renderStrongModel(p)
     +(p.autoStats?renderAutoStats(p.autoStats,p.home,p.away):'')
     +((p.autoSupport||0)!==0?'<div class="support '+((p.autoSupport||0)>1?'pos':(p.autoSupport||0)<-1?'neg':'neu')+'">Forma automática: '+((p.autoSupport||0)>1?'apoya este pick':(p.autoSupport||0)<-1?'va en contra, ojo':'neutra')+'</div>':'')
     +'<div style="margin-top:11px">'+marketPickButton(p,'primary')+'</div></article>';
@@ -1831,25 +2327,25 @@ function renderDailyPicks(data){
   const checked=data&&data.checked?data.checked:0;
   const generatedTime=data&&data.generatedAt?new Date(data.generatedAt).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'}):'';
   const html=!hasPicks
-    ? '<div class="daily-panel"><div class="daily-head"><div><h2>3 picks del día · prob. real ≥65%</h2><p>Sin 1X2 · goles, ambos marcan, hándicap, córners y tarjetas.</p></div><button class="primary" onclick="generateDailyPicks()">'+(generatedToday?'Actualizar':'Lanzar ahora')+'</button></div>'+dailyBankRow()
+    ? '<div class="daily-panel"><div class="daily-head"><div><h2>3 picks del día · calibrada ≥65%</h2><p>Sin 1X2 · goles, ambos marcan, hándicap, córners y tarjetas.</p></div><button class="primary" onclick="generateDailyPicks()">'+(generatedToday?'Actualizar':'Lanzar ahora')+'</button></div>'+dailyBankRow()
       +(generatedToday
-        ? '<div class="empty"><b>Hoy no ha salido ningún pick ≥65%</b>He comprobado '+checked+' partidos y ninguno cumple probabilidad real del 65% o más con value suficiente. No fuerzo picks por debajo del 65%.'+(generatedTime?'<br><br>Última revisión: '+generatedTime:'')+'</div>'
-        : '<div class="empty"><b>Se lanzan solos al abrir</b>Si hoy todavía no están hechos, la app los prepara automáticamente buscando solo probabilidad real del 65% o más. También puedes lanzarlos ahora.</div>')
+        ? '<div class="empty"><b>Hoy no ha salido ningún pick ≥65%</b>He comprobado '+checked+' partidos y ninguno cumple probabilidad calibrada del 65% o más con value suficiente. No fuerzo picks por debajo del 65%.'+(generatedTime?'<br><br>Última revisión: '+generatedTime:'')+'</div>'
+        : '<div class="empty"><b>Se lanzan solos al abrir</b>Si hoy todavía no están hechos, la app los prepara automáticamente buscando solo probabilidad calibrada del 65% o más. También puedes lanzarlos ahora.</div>')
       +'</div>'
-    : '<div class="daily-panel"><div class="daily-head"><div><h2>'+(data.date===today?'3 picks del día · prob. real ≥65%':'Últimos picks lanzados · prob. real ≥65%')+'</h2><p>Sin 1X2 · '+checked+' partidos comprobados a fondo'+(generatedTime?' · '+generatedTime:'')+'</p></div><button class="ghost" onclick="generateDailyPicks()">Actualizar</button></div>'
+    : '<div class="daily-panel"><div class="daily-head"><div><h2>'+(data.date===today?'3 picks del día · calibrada ≥65%':'Últimos picks lanzados · calibrada ≥65%')+'</h2><p>Sin 1X2 · '+checked+' partidos comprobados a fondo'+(generatedTime?' · '+generatedTime:'')+'</p></div><button class="ghost" onclick="generateDailyPicks()">Actualizar</button></div>'
       +dailyBankRow()+'<div class="daily-grid">'+data.picks.map((p,i)=>dailyPickCard(p,i+1)).join('')+'</div>'
-      +(data.picks.length<3?'<p class="warn">Solo han salido '+data.picks.length+' picks con probabilidad real ≥65%. No completo con picks por debajo del 65%.</p>':'')
-      +'<p class="detail-note">Regla simple: solo entran picks con probabilidad real del 65% o más. Aun así, entra solo si la casa mantiene la cuota mínima o más. Verde: value confirmado en España. Ámbar: confirmar cuota exacta. CERCA: todavía no entra.</p></div>';
+      +(data.picks.length<3?'<p class="warn">Solo han salido '+data.picks.length+' picks con probabilidad calibrada ≥65%. No completo con picks por debajo del 65%.</p>':'')
+      +'<p class="detail-note">Regla simple: solo entran picks con probabilidad calibrada del 65% o más y mercado al menos 58%. Aun así, entra solo si la casa mantiene la cuota mínima o más. Verde: value confirmado en España. Ámbar: confirmar cuota exacta. CERCA: todavía no entra.</p></div>';
   ['dailyPicksHome','dailyPicksPanel'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML=html;});
 }
 function renderDailyLoading(text){
-  const html='<div class="daily-panel"><div class="daily-head"><div><h2>3 picks del día · prob. real ≥65%</h2><p>Sin 1X2 · buscando solo probabilidad real del 65% o más.</p></div></div><div class="loading">'+esc(text)+'</div></div>';
+  const html='<div class="daily-panel"><div class="daily-head"><div><h2>3 picks del día · calibrada ≥65%</h2><p>Sin 1X2 · buscando solo probabilidad calibrada del 65% o más.</p></div></div><div class="loading">'+esc(text)+'</div></div>';
   ['dailyPicksHome','dailyPicksPanel'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML=html;});
 }
 function loadStoredDailyPicks(){
   try{
     const data=JSON.parse(localStorage.getItem('dailyPicksV12')||'null');
-    return data&&data.version===18?data:null;
+    return data&&data.version===19?data:null;
   }catch(e){return null;}
 }
 let dailyRunning=false;
@@ -1864,30 +2360,28 @@ async function generateDailyPicks(auto=false){
   if(!analysed){renderDailyPicks(loadStoredDailyPicks());return;}
   const candidates=selectDailyCandidates(analysed,10);
   if(!candidates.length){
-    const data={version:18,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,picks:[]};
+    const data={version:19,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,picks:[]};
     localStorage.setItem('dailyPicksV12',JSON.stringify(data));renderDailyPicks(data);return;
   }
   const allPicks=[];let checked=0;
   for(let i=0;i<candidates.length;i++){
     const item=candidates[i];
-    renderDailyLoading((i>=6?'Buscando más opciones con prob. real ≥65% ':'Comprobando mercados y forma automática ')+(i+1)+'/'+candidates.length+': '+item.ev.home_team+' - '+item.ev.away_team);
+    renderDailyLoading((i>=6?'Buscando más opciones con calibrada ≥65% ':'Comprobando mercados y forma automática ')+(i+1)+'/'+candidates.length+': '+item.ev.home_team+' - '+item.ev.away_team);
     try{
-      try{
-        const auto=await api('/api/auto-stats?league='+encodeURIComponent(item.leagueKey)+'&home='+encodeURIComponent(item.ev.home_team)+'&away='+encodeURIComponent(item.ev.away_team));
-        item.autoStats=auto.data;
-      }catch(e){item.autoStats=null;}
+      await loadModelInputs(item);
       const res=await api('/api/event-markets?league='+encodeURIComponent(item.leagueKey)+'&event='+encodeURIComponent(item.ev.id));
       item.marketPicks=analyseMarketEvent(res.data,item);
-      item.marketPicks.forEach(p=>{p.autoSupport=autoSupport(p);p.score+=p.autoSupport;});
+      item.marketPicks.forEach(p=>{p.autoSupport=p.strongModel?0:autoSupport(p);p.score+=p.autoSupport;});
       item.marketPicks.sort((a,b)=>b.score-a.score);
       checked++;
       allPicks.push(...item.marketPicks);
       if(i>=5&&selectTopDailyPicks(allPicks).length>=3)break;
     }catch(e){item.marketPicks=[];}
   }
-  lastMeta='3 picks sin 1X2 · prob. real ≥65% · '+checked+' partidos comprobados en todos los mercados';
+  lastMeta='3 picks sin 1X2 · calibrada ≥65% · '+checked+' partidos comprobados en todos los mercados';
   renderOdds(lastAnalysed,lastMeta);
-  const data={version:18,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,picks:selectTopDailyPicks(allPicks)};
+  const data={version:19,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,picks:selectTopDailyPicks(allPicks)};
+  data.picks.forEach(p=>{if(p.strongModel)delete p.strongModel.matrix;});
   registerDailyPicks(data.picks);
   localStorage.setItem('dailyPicksV12',JSON.stringify(data));
   renderDailyPicks(data);
@@ -1899,9 +2393,9 @@ async function generateDailyPicks(auto=false){
 function autoDailyOnOpen(){
   const today=madridDateKey(Date.now());
   const stored=loadStoredDailyPicks();
-  if(stored&&stored.date===today&&stored.version===18)return;
-  if(localStorage.getItem('dailyAutoAttemptV18')===today)return;
-  localStorage.setItem('dailyAutoAttemptV18',today);
+  if(stored&&stored.date===today&&stored.version===19)return;
+  if(localStorage.getItem('dailyAutoAttemptV19')===today)return;
+  localStorage.setItem('dailyAutoAttemptV19',today);
   setTimeout(()=>generateDailyPicks(true),900);
 }
 function renderOdds(analysed,meta){
@@ -2040,14 +2534,14 @@ function pickPoint(p){
   return m?parseFloat(m[2]):null;
 }
 function savedPickFromDaily(p,stake){
-  return {date:p.date||new Date().toISOString(),match:p.match,home:p.home||'',away:p.away||'',league:p.league,leagueKey:p.leagueKey||'',eventId:p.eventId||'',market:p.market||'',marketKey:p.marketKey||'',point:p.point,side:p.side||'',handicapPoint:p.handicapPoint,selection:p.selection,odds:parseFloat(p.price),book:p.book,bookKey:p.bookKey||'',refBook:p.refBook||'',fair:parseFloat(p.fair),edge:parseFloat(p.edge),status:p.status||'',minPrice:parseFloat(p.minPrice)||'',oddsUpdatedAt:p.updated||'',stake:Math.round(stake*100)/100,result:'pendiente',closing:'',closingFair:'',closingBook:'',closingRefBook:'',closingCapturedAt:'',source:'automático',savedAt:new Date().toISOString()};
+  return {date:p.date||new Date().toISOString(),match:p.match,home:p.home||'',away:p.away||'',league:p.league,leagueKey:p.leagueKey||'',eventId:p.eventId||'',market:p.market||'',marketKey:p.marketKey||'',point:p.point,side:p.side||'',handicapPoint:p.handicapPoint,selection:p.selection,odds:parseFloat(p.price),book:p.book,bookKey:p.bookKey||'',refBook:p.refBook||'',fair:parseFloat(p.calibratedProb??p.fair),edge:parseFloat(p.calibratedEdge??p.edge),marketFair:parseFloat(p.fair),modelProb:parseFloat(p.modelProb),calibratedProb:parseFloat(p.calibratedProb??p.fair),modelQuality:parseFloat(p.modelQuality),status:p.status||'',minPrice:parseFloat(p.minPrice)||'',oddsUpdatedAt:p.updated||'',stake:Math.round(stake*100)/100,result:'pendiente',closing:'',closingFair:'',closingBook:'',closingRefBook:'',closingCapturedAt:'',source:'automático',savedAt:new Date().toISOString()};
 }
 function registerDailyPicks(dailyPicks){
   if(!dailyPicks||!dailyPicks.length)return 0;
   const picks=loadPicks();let changed=0;
   dailyPicks.forEach(p=>{
     const ex=executionInfo(p);
-    if(!(Number(p.edge)>=0.03&&ex.executableBook&&ex.stakeEuros>0))return;
+    if(!(Number(p.calibratedEdge??p.edge)>=0.03&&ex.executableBook&&ex.stakeEuros>0))return;
     const data=savedPickFromDaily(p,ex.stakeEuros);
     const existing=picks.find(x=>pickIdentityKey(x)===pickIdentityKey(data));
     if(existing){
@@ -2063,7 +2557,7 @@ function registerDailyPicks(dailyPicks){
 }
 function savePick(btn){
   const picks=loadPicks();
-  const data={date:btn.dataset.date||new Date().toISOString(),match:btn.dataset.match,home:btn.dataset.home||'',away:btn.dataset.away||'',league:btn.dataset.league,leagueKey:btn.dataset.leaguekey||'',eventId:btn.dataset.eventid||'',market:btn.dataset.market||'',marketKey:btn.dataset.marketkey||'',point:btn.dataset.point===''?null:parseFloat(btn.dataset.point),side:btn.dataset.side||'',handicapPoint:btn.dataset.handicap===''?null:parseFloat(btn.dataset.handicap),selection:btn.dataset.selection,odds:parseFloat(btn.dataset.odds),book:btn.dataset.book,bookKey:btn.dataset.bookkey||'',refBook:btn.dataset.refbook||'',fair:parseFloat(btn.dataset.fair),edge:parseFloat(btn.dataset.edge),status:btn.dataset.status||'',minPrice:parseFloat(btn.dataset.minprice)||'',oddsUpdatedAt:btn.dataset.updated||'',stake:parseFloat(btn.dataset.stake)>0?parseFloat(btn.dataset.stake):10,result:'pendiente',closing:'',closingFair:'',closingBook:'',closingRefBook:'',closingCapturedAt:'',source:'manual',savedAt:new Date().toISOString()};
+  const data={date:btn.dataset.date||new Date().toISOString(),match:btn.dataset.match,home:btn.dataset.home||'',away:btn.dataset.away||'',league:btn.dataset.league,leagueKey:btn.dataset.leaguekey||'',eventId:btn.dataset.eventid||'',market:btn.dataset.market||'',marketKey:btn.dataset.marketkey||'',point:btn.dataset.point===''?null:parseFloat(btn.dataset.point),side:btn.dataset.side||'',handicapPoint:btn.dataset.handicap===''?null:parseFloat(btn.dataset.handicap),selection:btn.dataset.selection,odds:parseFloat(btn.dataset.odds),book:btn.dataset.book,bookKey:btn.dataset.bookkey||'',refBook:btn.dataset.refbook||'',fair:parseFloat(btn.dataset.fair),edge:parseFloat(btn.dataset.edge),marketFair:parseFloat(btn.dataset.marketfair),modelProb:parseFloat(btn.dataset.modelprob),calibratedProb:parseFloat(btn.dataset.fair),modelQuality:parseFloat(btn.dataset.modelquality),status:btn.dataset.status||'',minPrice:parseFloat(btn.dataset.minprice)||'',oddsUpdatedAt:btn.dataset.updated||'',stake:parseFloat(btn.dataset.stake)>0?parseFloat(btn.dataset.stake):10,result:'pendiente',closing:'',closingFair:'',closingBook:'',closingRefBook:'',closingCapturedAt:'',source:'manual',savedAt:new Date().toISOString()};
   if(picks.some(p=>pickIdentityKey(p)===pickIdentityKey(data))){btn.textContent='En seguimiento ✓';btn.disabled=true;return;}
   picks.unshift(data);
   storePicks(picks);btn.textContent='En seguimiento ✓';btn.disabled=true;
@@ -2303,7 +2797,7 @@ function renderPicks(){
   let lastControl=null;
   try{lastControl=JSON.parse(localStorage.getItem('pickControlLastV17')||'null');}catch(e){}
   if(control){
-    control.innerHTML='<div class="control-box"><b>Control automático V18</b><br>'
+    control.innerHTML='<div class="control-box"><b>Control automático V19</b><br>'
       +(lastControl?esc(lastControl.message)+'<br><span class="muted">Última revisión: '+esc(new Date(lastControl.at).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}))+'</span>':'Al abrir la app reviso cierres cercanos y resultados terminados.')
       +'<br><span class="muted">Pendientes: '+st.pending+' · liquidados: '+st.settled+' · con CLV: '+st.clvN+' · los automáticos usan el stake sugerido como seguimiento</span></div>';
   }
@@ -2346,9 +2840,9 @@ function renderPicks(){
   }).join(''):'<div class="empty"><b>Sin picks en seguimiento</b>Los 3 picks diarios con value se guardarán solos. También puedes guardar uno manualmente en Prepartido.</div>';
 }
 function exportPicks(){
-  const rows=[['fecha','partido','liga','mercado','seleccion','cuota','cuota_minima','casa','stake','resultado','cuota_cierre','clv','marcador','origen','estado_pick']].concat(loadPicks().map(p=>{
+  const rows=[['fecha','partido','liga','mercado','seleccion','cuota','cuota_minima','casa','stake','resultado','cuota_cierre','clv','marcador','origen','estado_pick','prob_mercado','prob_modelo','prob_calibrada','calidad_modelo']].concat(loadPicks().map(p=>{
     const clv=pickClv(p);
-    return [p.date,p.match,p.league,pickMarket(p),p.selection,p.odds,p.minPrice||'',p.book,p.stake,p.result,p.closing||'',clv===null?'':(clv*100).toFixed(2)+'%',p.score||'',p.source||'manual',p.status||''];
+    return [p.date,p.match,p.league,pickMarket(p),p.selection,p.odds,p.minPrice||'',p.book,p.stake,p.result,p.closing||'',clv===null?'':(clv*100).toFixed(2)+'%',p.score||'',p.source||'manual',p.status||'',p.marketFair||'',p.modelProb||'',p.calibratedProb||p.fair||'',p.modelQuality||''];
   }));
   const csv=rows.map(r=>r.map(x=>'"'+String(x??'').replace(/"/g,'""')+'"').join(';')).join('\n');
   const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv],{type:'text/csv'}));a.download='picks.csv';a.click();URL.revokeObjectURL(a.href);
