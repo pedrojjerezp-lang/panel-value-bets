@@ -351,7 +351,7 @@ async def event_markets(request: Request, league: str, event: str, force: int = 
     if not event or len(event) > 80 or any(not (c.isalnum() or c in "-_") for c in event):
         raise HTTPException(status_code=400, detail="Partido no permitido")
     markets = "totals,spreads,btts,alternate_totals_corners,alternate_totals_cards"
-    return await cached_fetch("event-markets:v9:" + league + ":" + event, 1800, force, "oddsApi",
+    return await cached_fetch("event-markets:v12:" + league + ":" + event, 7200, force, "oddsApi",
         "https://api.the-odds-api.com/v4/sports/" + league + "/events/" + event + "/odds",
         {}, {"apiKey": KEYS["oddsApi"], "regions": "eu", "markets": markets, "oddsFormat": "decimal"}, cost=5)
 
@@ -503,6 +503,8 @@ main{max-width:1120px;margin:0 auto}.screen{display:none;padding-top:18px}.scree
 details.league-picker{margin-top:14px;border-top:1px solid #22385e;padding-top:12px}summary{cursor:pointer;color:#93c5fd;font-weight:900}.league-actions{display:grid;grid-template-columns:1fr auto auto;gap:8px;margin-top:10px}
 .empty{text-align:center;padding:38px 18px;background:#0e1d34;border:1px dashed #2b4166;border-radius:18px;color:#9db0cf}.empty b{color:#fff;font-size:19px;display:block;margin-bottom:7px}.loading{padding:22px;text-align:center;color:#93c5fd;background:#0e1d34;border:1px solid #22385e;border-radius:16px}
 .summary-bar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.pill{background:#13243f;border:1px solid #2b4166;border-radius:999px;padding:7px 11px;font-size:13px;font-weight:800}.pill.green{color:#86efac;border-color:#166534;background:#0d2b1d}.pill.amber{color:#fcd34d;border-color:#92400e;background:#2b1d08}
+.daily-panel{background:linear-gradient(135deg,#0d2b1d,#0e1d34 58%);border:1px solid #166534;border-radius:20px;padding:17px;margin:12px 0}.daily-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:12px}.daily-head h2{font-size:23px}.daily-head p{color:#a7c4b5;margin:4px 0 0}.daily-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:11px}.daily-pick{background:#0b1930;border:1px solid #2b4166;border-radius:16px;padding:14px;position:relative}.daily-pick.ok{border-color:#22c55e;box-shadow:inset 0 4px 0 #22c55e}.daily-pick.warn{border-color:#f59e0b;box-shadow:inset 0 4px 0 #f59e0b}.rank{width:34px;height:34px;border-radius:50%;background:#16a34a;color:#fff;display:grid;place-items:center;font-weight:950;margin-bottom:9px}.daily-pick.warn .rank{background:#d97706}.pick-market{color:#4ade80;font-size:12px;font-weight:950;letter-spacing:.08em;text-transform:uppercase}.daily-pick h3{font-size:17px;line-height:1.3;margin:5px 0}.pick-selection{font-size:20px;font-weight:950;line-height:1.25;margin:9px 0}.pick-meta{color:#9db0cf;font-size:13px;line-height:1.5}.pick-numbers{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px;margin:11px 0}.pick-numbers div{background:#13243f;border-radius:11px;padding:8px;text-align:center}.pick-numbers span{display:block;color:#93a7c7;font-size:11px}.pick-numbers b{font-size:16px}.market-value-list{display:grid;gap:9px;margin:12px 0}.market-value{background:#0b1930;border:1px solid #22385e;border-radius:14px;padding:12px}.market-value.ok{border-color:#166534}.market-value.warn{border-color:#92400e}.market-value-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}.ref-label{color:#7f93b5;font-size:12px;font-weight:900;letter-spacing:.08em;text-transform:uppercase;margin:10px 0 6px}
+@media(max-width:760px){.daily-grid{grid-template-columns:1fr}.daily-head{align-items:flex-start}.daily-head .primary{white-space:nowrap}}
 .match-card{background:#0e1d34;border:1px solid #22385e;border-radius:18px;padding:15px;margin:11px 0}.match-card.has-value{border-color:#166534;box-shadow:inset 4px 0 0 #22c55e}.match-card.has-review{box-shadow:inset 4px 0 0 #f59e0b}
 .match-top{display:flex;justify-content:space-between;gap:10px;align-items:center;color:#93a7c7;font-size:13px}.badge{font-size:12px;font-weight:900;border-radius:999px;padding:5px 9px;background:#1e293b;color:#cbd5e1}.badge.value{background:#14532d;color:#bbf7d0}.badge.review{background:#451a03;color:#fde68a}
 .teams{font-size:18px;font-weight:900;line-height:1.35;margin:10px 0 12px}.teams span{display:block}.odds-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}.odds-box{background:#13243f;border:1px solid #2b4166;border-radius:14px;padding:11px;text-align:center;position:relative}.odds-box.value{border-color:#22c55e;background:#0d2b1d}.odds-box.review{border-color:#f59e0b;background:#2b1d08}.odds-box .sel{font-size:12px;color:#93a7c7;font-weight:900;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.odds-box .price{font-size:24px;font-weight:950;margin:3px 0}.odds-box .prob{font-size:13px;color:#cbd8ec}.odds-box .edge{font-size:13px;font-weight:900}.edge.pos{color:#4ade80}.edge.neg{color:#94a3b8}.odds-box .book{font-size:11px;color:#7f93b5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}.save-mini{margin-top:8px;width:100%;padding:7px;background:#1e3a5f;font-size:12px}
@@ -520,7 +522,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 @media(max-width:640px){body{padding-left:10px;padding-right:10px}.hero{display:block;padding:20px}.hero .primary{width:100%;margin-top:8px}.kpi-grid{grid-template-columns:repeat(2,1fr)}.action-grid{grid-template-columns:1fr 1fr}.action{min-height:132px;padding:15px}.form-grid{grid-template-columns:1fr 1fr}.preset-row{grid-template-columns:1fr 1fr}.league-actions{grid-template-columns:1fr}.toggle-row{grid-template-columns:1fr}.market-row{grid-template-columns:1fr}.nextgoal{grid-template-columns:repeat(3,1fr)}.vs-grid{grid-template-columns:1fr}.vs{margin:0 auto}.stat-cards{grid-template-columns:1fr}.pick-controls{grid-template-columns:1fr 1fr}.fixture-card{grid-template-columns:58px 1fr auto;padding:12px}.teams{font-size:16px}.odds-box .price{font-size:21px}.screen-head{align-items:flex-start}.brand span{display:none}}
 @media(min-width:920px){body{padding-left:238px;padding-bottom:34px}.bottom-nav{display:none}.side-nav{display:flex;flex-direction:column;gap:7px;position:fixed;left:0;top:0;bottom:0;width:218px;padding:84px 16px 18px;background:#081426;border-right:1px solid #1c2f4f;z-index:20}.side-nav button{text-align:left;background:transparent;color:#9db0cf;padding:13px 14px}.side-nav button.active{background:#12325f;color:#fff}.topbar{margin-left:-224px;padding-left:18px;padding-right:18px}}
 </style></head><body>
-<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 11</div></header>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 12</div></header>
 <nav class="side-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
@@ -532,15 +534,16 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 </nav>
 <main>
 <section id="screen-inicio" class="screen active">
-<div class="hero"><div><p class="eyebrow">CUPÓN · CUOTA REAL · VALUE</p><h1>Encuentra value sin perderte</h1><p>Empieza por el cupón prepartido. Verde significa value confirmado en España. Ámbar significa revisar la cuota antes de apostar.</p></div><button class="primary" onclick="startValue()">Buscar value hoy</button></div>
+<div class="hero"><div><p class="eyebrow">SIN 1X2 · TODOS LOS MERCADOS</p><h1>Tus 3 mejores picks del día</h1><p>Busco value en goles, ambos marcan, hándicap, córners y tarjetas. El 1X2 solo se usa como referencia para calcular probabilidades, nunca como pick.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar 3 picks de hoy</button></div>
+<div id="dailyPicksHome"></div>
 <div class="kpi-grid">
-<div class="kpi green"><b id="homeGreen">0</b><span>Value verdes</span></div>
+<div class="kpi green"><b id="homeGreen">0</b><span>Value en mercados</span></div>
 <div class="kpi amber"><b id="homeWarn">0</b><span>Para revisar</span></div>
 <div class="kpi"><b id="homeMatches">0</b><span>Partidos analizados</span></div>
 <div class="kpi"><b id="homePicks">0</b><span>Picks guardados</span></div>
 </div>
 <div class="action-grid">
-<button class="action" onclick="showScreen('prepartido')"><span class="icon">▦</span><b>Prepartido</b><span>Cupón con 1X2, probabilidad real y value en 80 competiciones.</span></button>
+<button class="action" onclick="showScreen('prepartido')"><span class="icon">▦</span><b>Prepartido</b><span>Cupón y value en goles, ambos marcan, hándicap, córners y tarjetas.</span></button>
 <button class="action" onclick="openLive()"><span class="icon">●</span><b>Directo</b><span>Partidos en juego, marcador, minuto y filtros rápidos.</span></button>
 <button class="action" onclick="showScreen('explorador')"><span class="icon">◉</span><b>Explorador</b><span>Forma de los equipos, H2H, goles y ambos marcan.</span></button>
 <button class="action" onclick="showScreen('sistemas')"><span class="icon">≡</span><b>Sistemas</b><span>Tus picks, beneficio, yield y cuota de cierre.</span></button>
@@ -549,10 +552,11 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 </section>
 
 <section id="screen-prepartido" class="screen">
-<div class="screen-head"><div><h2>Prepartido</h2><p>Cupón de partidos con cuota, probabilidad y value.</p></div><button class="primary" onclick="scanSelected()">Buscar</button></div>
+<div class="screen-head"><div><h2>Prepartido</h2><p>Value en todos los mercados, sin picks de 1X2.</p></div><button class="primary" onclick="scanSelected()">Buscar</button></div>
+<div id="dailyPicksPanel"></div>
 <div class="panel">
 <div class="chip-row" id="profileChips">
-<button class="chip active" data-profile="value" onclick="applyProfile('value')">Value España</button>
+<button class="chip active" data-profile="value" onclick="applyProfile('value')">Value mercados</button>
 <button class="chip" data-profile="todos" onclick="applyProfile('todos')">Todos los partidos</button>
 <button class="chip" data-profile="goles" onclick="applyProfile('goles')">Goles</button>
 <button class="chip" data-profile="btts" onclick="applyProfile('btts')">Ambos marcan</button>
@@ -635,7 +639,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="action-grid" style="margin-bottom:12px"><button class="action" onclick="showScreen('explorador')"><span class="icon">◉</span><b>Explorador</b><span>Forma, H2H y últimos partidos.</span></button><button class="action" onclick="showScreen('alarmas')"><span class="icon">⚑</span><b>Alarmas</b><span>Avisos cuando aparezca value.</span></button></div>
 <div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
 <div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
-<div class="panel"><details><summary>Ajustes y conexiones</summary><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 11: interfaz tipo suite, cupón prepartido y detalle por partido.</p></details></div>
+<div class="panel"><details><summary>Ajustes y conexiones</summary><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 12: 3 mejores picks diarios sin 1X2 y value en todos los mercados disponibles.</p></details></div>
 </section>
 </main>
 <nav class="bottom-nav">
@@ -836,7 +840,7 @@ function modelMetrics(ev,lines,leagueKey){
   const lh=fit.lh,la=fit.la,total=lh+la,diff=lh-la;
   const cornersLambda=Math.max(8.2,Math.min(12.8,10.0+0.45*(total-prior)+0.35*Math.abs(diff)));
   const cardsLambda=Math.max(3.4,Math.min(5.8,4.25+0.30*Math.abs(diff)-0.10*(total-prior)));
-  return {home:pH,draw:pD,away:pA,lh,la,total,over25:poissonOver(total,2.5),btts:(1-Math.exp(-lh))*(1-Math.exp(-la)),corners95:poissonOver(cornersLambda,9.5),cards45:poissonOver(cardsLambda,4.5)};
+  return {home:pH,draw:pD,away:pA,lh,la,total,cornersLambda,cardsLambda,over25:poissonOver(total,2.5),btts:(1-Math.exp(-lh))*(1-Math.exp(-la)),corners95:poissonOver(cornersLambda,9.5),cards45:poissonOver(cardsLambda,4.5)};
 }
 function remainingGoalFraction(minute){
   minute=Math.max(0,Math.min(90,minute||0));
@@ -895,12 +899,12 @@ function probabilityHtml(ev,lines,ref,leagueKey,delayed){
   const nextGoal='<div class="nextgoal">'+weights.map((w,i)=>'<div class="ng"><span>'+labels[i]+'</span><b>'+pctFmt(1-Math.exp(-total*w))+'</b></div>').join('')+'</div>';
   const scenario='<div class="scenario"><b>Simulador</b><label>Minuto<input class="scenMinute" type="number" value="0"></label><label>Local<input class="scenHome" type="number" value="0"></label><label>Visitante<input class="scenAway" type="number" value="0"></label><button onclick="simulateScenario(this)" data-lh="'+lh+'" data-la="'+la+'">Simular</button><div class="scenOut"></div></div>';
   const realButton=(!delayed&&leagueKey&&!leagueKey.startsWith('extra:')&&ev.id)
-    ? '<div style="margin-top:12px"><button class="ghost" onclick="loadRealMarkets(this)" data-league="'+esc(leagueKey)+'" data-event="'+esc(ev.id)+'">Comprobar cuotas de goles, córners y tarjetas</button><div class="realMarkets"></div></div>'
+    ? '<div style="margin-top:12px"><button class="ghost" onclick="loadRealMarkets(this)" data-league="'+esc(leagueKey)+'" data-event="'+esc(ev.id)+'">Comprobar value en todos los mercados</button><div class="realMarkets"></div></div>'
     : '<p class="detail-note">Cuotas de otros mercados no disponibles en esta fuente.</p>';
   const row=(label,vals)=>'<div class="market-row"><b>'+label+'</b><div class="vals">'+vals+'</div></div>';
   const val=(label,p)=>'<span class="val">'+label+' <b>'+pctFmt(p)+'</b></span>';
   return '<div class="prob"><h3>Mercados</h3><div class="market-table">'
-    +row('1X2 real',val('1',pH)+val('X',pD)+val('2',pA))
+    +row('1X2 referencia',val('1',pH)+val('X',pD)+val('2',pA))
     +row('Doble oportunidad',val('1X',pH+pD)+val('12',pH+pA)+val('X2',pD+pA))
     +row('Goles','<span class="val">Esperados <b>'+lh.toFixed(2)+' - '+la.toFixed(2)+'</b></span>'+overTxt(total,[0.5,1.5,2.5,3.5])+val('Under 2.5',1-poissonOver(total,2.5)))
     +row('Ambos marcan',val('Sí',btts)+val('No',1-btts))
@@ -913,81 +917,276 @@ function probabilityHtml(ev,lines,ref,leagueKey,delayed){
     +'<p class="detail-note">Probabilidad 1X2 sin margen de la casa de referencia. Goles, ambos marcan y hándicap con modelo Poisson. Córners y tarjetas son estimación orientativa.</p>'
     +realButton+'</div>';
 }
-function renderRealMarkets(ev){
-  if(!ev||!ev.bookmakers)return '<div class="warn">Sin datos de mercados para este partido.</div>';
-  const pairs=new Map(),best=new Map();
+const SPAIN_BOOKS=new Set(['sport888','betsson','williamhill','winamax_es','betclic_es']);
+function bookGroup(k){k=String(k||'');return k.startsWith('unibet')?'unibet':k.startsWith('winamax')?'winamax':k.startsWith('sport888')?'sport888':k.startsWith('betclic')?'betclic':k;}
+function modelProbForMarket(item,marketKey,point,side){
+  const m=item&&item.model;if(!m)return null;
+  if(marketKey==='totals'){const p=poissonOver(m.total,point);return side==='A'?p:1-p;}
+  if(marketKey==='btts')return side==='A'?m.btts:1-m.btts;
+  if(marketKey==='alternate_totals_corners'){const p=poissonOver(m.cornersLambda,point);return side==='A'?p:1-p;}
+  if(marketKey==='alternate_totals_cards'){if(point>10)return null;const p=poissonOver(m.cardsLambda,point);return side==='A'?p:1-p;}
+  if(marketKey==='spreads'){
+    const ph=poissonPmf(m.lh,10),pa=poissonPmf(m.la,10);let win=0,push=0,loss=0;
+    for(let h=0;h<=10;h++)for(let a=0;a<=10;a++){
+      const prob=ph[h]*pa[a],diff=(side==='A'?h-a:a-h)+point;
+      if(diff>0)win+=prob;else if(diff===0)push+=prob;else loss+=prob;
+    }
+    return win+loss>0?win/(win+loss):null;
+  }
+  return null;
+}
+function analyseMarketEvent(ev,item){
+  if(!ev||!ev.bookmakers)return [];
+  if(item&&!item.model)item.model=modelMetrics(item.ev,item.lines,item.leagueKey);
+  const pairs=new Map(),offers=new Map();
   const priority=k=>k==='pinnacle'?0:k==='sbobet'?1:k==='betfair_ex_eu'?2:k==='matchbook'?3:4;
-  const addPair=(key,section,labelA,labelB,priceA,priceB,book)=>{
+  const addOffer=(selKey,price,book,updated)=>{
+    if(!(price>1))return;
+    if(!offers.has(selKey))offers.set(selKey,[]);
+    const exchange=(book.key==='betfair_ex_eu'||book.key==='matchbook');
+    offers.get(selKey).push({price,effective:exchange?1+(price-1)*0.98:price,book:book.title,key:book.key,group:bookGroup(book.key),exchange,updated});
+  };
+  const addPair=(key,market,marketKey,point,labelA,labelB,priceA,priceB,book,updated,confidence)=>{
     if(!(priceA>1&&priceB>1))return;
     const over=1/priceA+1/priceB;
-    const cand={key,section,labelA,labelB,book:book.title,bookKey:book.key,over,fairA:(1/priceA)/over,fairB:(1/priceB)/over};
+    const cand={key,market,marketKey,point,labelA,labelB,book:book.title,bookKey:book.key,over,fairA:(1/priceA)/over,fairB:(1/priceB)/over,confidence};
     const old=pairs.get(key);
     if(!old||priority(cand.bookKey)<priority(old.bookKey)||(priority(cand.bookKey)===priority(old.bookKey)&&cand.over<old.over))pairs.set(key,cand);
-    [[labelA,priceA],[labelB,priceB]].forEach(([label,price])=>{
-      const bk=key+'|'+label,oldBest=best.get(bk);
-      if(!oldBest||price>oldBest.price)best.set(bk,{price,book:book.title});
+    addOffer(key+'|A',priceA,book,updated);
+    addOffer(key+'|B',priceB,book,updated);
+  };
+  (ev.bookmakers||[]).forEach(book=>{
+    const updated=book.last_update?Date.parse(book.last_update):null;
+    (book.markets||[]).forEach(m=>{
+      const out=m.outcomes||[],mUpdated=m.last_update?Date.parse(m.last_update):updated;
+      if(m.key==='btts'){
+        const y=out.find(o=>o.name==='Yes'),n=out.find(o=>o.name==='No');
+        if(y&&n)addPair('btts','Ambos marcan','btts',null,'Sí','No',y.price,n.price,book,mUpdated,1);
+      }else if(['totals','alternate_totals_corners','alternate_totals_cards'].includes(m.key)){
+        const points=[...new Set(out.map(o=>o.point).filter(x=>x!==undefined&&x!==null))];
+        points.forEach(point=>{
+          const ov=out.find(o=>o.name==='Over'&&o.point===point),un=out.find(o=>o.name==='Under'&&o.point===point);
+          if(!ov||!un)return;
+          if(m.key==='totals'&&!(point>=0.5&&point<=4.5))return;
+          if(m.key==='alternate_totals_corners'&&!(point>=7.5&&point<=12.5))return;
+          if(m.key==='alternate_totals_cards'&&!((point>=1.5&&point<=6.5)||(point>=15.5&&point<=55.5)))return;
+          const market=m.key==='totals'?'Goles':m.key==='alternate_totals_corners'?'Córners':'Tarjetas';
+          const suffix=(m.key==='alternate_totals_cards'&&point>10)?' pts':'';
+          const confidence=m.key==='totals'?1:m.key==='alternate_totals_corners'?0.82:(point>10?0.62:0.78);
+          addPair(m.key+':'+point,market,m.key,point,'Over '+point+suffix,'Under '+point+suffix,ov.price,un.price,book,mUpdated,confidence);
+        });
+      }else if(m.key==='spreads'){
+        out.filter(o=>o.name===ev.home_team&&Math.abs(o.point||0)<=2).forEach(ho=>{
+          const ao=out.find(o=>o.name===ev.away_team&&Math.abs((o.point||0)+(ho.point||0))<1e-9);
+          if(ao)addPair('spreads:'+ho.point,'Hándicap','spreads',ho.point,ev.home_team+' '+fmtPoint(ho.point),ev.away_team+' '+fmtPoint(ao.point),ho.price,ao.price,book,mUpdated,0.95);
+        });
+      }
     });
-  };
-  (ev.bookmakers||[]).forEach(book=>{(book.markets||[]).forEach(m=>{
-    const out=m.outcomes||[];
-    if(m.key==='btts'){
-      const y=out.find(o=>o.name==='Yes'),n=out.find(o=>o.name==='No');
-      if(y&&n)addPair('btts','Ambos marcan real','Sí','No',y.price,n.price,book);
-    }else if(['totals','alternate_totals_corners','alternate_totals_cards'].includes(m.key)){
-      const points=[...new Set(out.map(o=>o.point).filter(p=>p!==undefined&&p!==null))];
-      points.forEach(point=>{
-        const ov=out.find(o=>o.name==='Over'&&o.point===point),un=out.find(o=>o.name==='Under'&&o.point===point);
-        if(!ov||!un)return;
-        const section=m.key==='totals'?'Goles real':m.key==='alternate_totals_corners'?'Córners real':'Tarjetas real';
-        const suffix=(m.key==='alternate_totals_cards'&&point>10)?' pts':'';
-        addPair(m.key+':'+point,section,'Over '+point+suffix,'Under '+point+suffix,ov.price,un.price,book);
-      });
-    }else if(m.key==='spreads'){
-      out.filter(o=>o.name===ev.home_team).forEach(ho=>{
-        const ao=out.find(o=>o.name===ev.away_team&&Math.abs((o.point||0)+(ho.point||0))<1e-9);
-        if(ao)addPair('spreads:'+ho.point,'Hándicap real',ev.home_team+' '+fmtPoint(ho.point),ev.away_team+' '+fmtPoint(ao.point),ho.price,ao.price,book);
-      });
-    }
-  });});
-  if(!pairs.size)return '<div class="warn">El feed no trae goles, hándicap, ambos marcan, córners ni tarjetas para este partido.</div>';
-  let arr=[...pairs.values()].filter(x=>{
-    if(x.section==='Ambos marcan real')return true;
-    const point=parseFloat(x.key.split(':')[1]);
-    if(x.section==='Goles real')return point>=0.5&&point<=4.5;
-    if(x.section==='Hándicap real')return Math.abs(point)<=2;
-    if(x.section==='Córners real')return point>=7.5&&point<=12.5;
-    if(x.section==='Tarjetas real')return (point>=1.5&&point<=6.5)||(point>=15.5&&point<=55.5);
-    return true;
   });
-  if(!arr.length)arr=[...pairs.values()].slice(0,12);
-  const fmtSide=(x,label,fair)=>{
-    const b=best.get(x.key+'|'+label),edge=b?fair*b.price-1:null;
-    return esc(label)+' <b>'+pctFmt(fair,1)+'</b>'+(b?' · mejor '+b.price+' ('+esc(b.book)+')'+(edge!==null?' edge '+(edge>=0?'+':'')+(edge*100).toFixed(1)+'%':''):'');
-  };
-  const order=['Goles real','Ambos marcan real','Hándicap real','Córners real','Tarjetas real'];
-  return '<div class="sec"><b>Mercado real sin margen</b></div>'+order.map(sec=>{
-    const rows=arr.filter(x=>x.section===sec).sort((a,b)=>parseFloat(a.key.split(':')[1]||0)-parseFloat(b.key.split(':')[1]||0));
-    if(!rows.length)return '';
-    return '<div><b>'+sec+':</b> '+rows.map(x=>fmtSide(x,x.labelA,x.fairA)+' / '+fmtSide(x,x.labelB,x.fairB)+' <span class="muted">ref. '+esc(x.book)+'</span>').join('<br>')+'</div>';
-  }).join('')+'<div class="muted">Si una sección no aparece, el feed no trae ese mercado para este partido. En tarjetas, una línea tipo 35.5 pts es de puntos de amonestación, no número de tarjetas.</div>';
+  const picks=[];
+  pairs.forEach(pair=>{
+    ['A','B'].forEach(side=>{
+      const label=side==='A'?pair.labelA:pair.labelB;
+      const fair=side==='A'?pair.fairA:pair.fairB;
+      const pointForModel=pair.marketKey==='spreads'?(side==='A'?pair.point:-pair.point):pair.point;
+      const modelProb=modelProbForMarket(item,pair.marketKey,pointForModel,side);
+      const list=(offers.get(pair.key+'|'+side)||[]).slice().sort((a,b)=>{
+        const d=b.effective-a.effective;if(Math.abs(d)>1e-9)return d;
+        const pa=SPAIN_BOOKS.has(a.key)?0:a.key==='betfair_ex_eu'?1:2;
+        const pb=SPAIN_BOOKS.has(b.key)?0:b.key==='betfair_ex_eu'?1:2;
+        return pa-pb;
+      });
+      if(!list.length)return;
+      const best=list[0];
+      const bestSpain=list.find(o=>SPAIN_BOOKS.has(o.key))||null;
+      const secondSpain=bestSpain?list.find(o=>SPAIN_BOOKS.has(o.key)&&o.group!==bestSpain.group)||null:null;
+      const betfair=list.find(o=>o.key==='betfair_ex_eu')||null;
+      const edgeOf=o=>o?fair*o.effective-1:null;
+      const generalEdge=edgeOf(best),spainEdge=edgeOf(bestSpain),secondSpainEdge=edgeOf(secondSpain),betfairEdge=edgeOf(betfair);
+      let head=best,headEdge=generalEdge;
+      if(bestSpain&&(spainEdge>=0.015||!(betfairEdge>=0.03))){head=bestSpain;headEdge=spainEdge;}
+      else if(betfair&&betfairEdge>=0.03){head=betfair;headEdge=betfairEdge;}
+      else if(bestSpain){head=bestSpain;headEdge=spainEdge;}
+      const newest=Math.max(...list.map(o=>o.updated||0),0);
+      const stale=!!(head.updated&&((newest&&newest-head.updated>3*3600*1000)||Date.now()-head.updated>3*3600*1000));
+      const sharpRef=priority(pair.bookKey)<4;
+      let status='SIN VALUE',reason='',cls='muted';
+      if(spainEdge!==null&&spainEdge>=0.03&&spainEdge<=0.12&&secondSpainEdge!==null&&secondSpainEdge>=0.03&&sharpRef&&!stale){
+        head=bestSpain;headEdge=spainEdge;status='VALUE';cls='ok';reason='Confirmado por otra casa española';
+      }else if(spainEdge!==null&&spainEdge>=0.03){
+        head=bestSpain;headEdge=spainEdge;status='REVISAR';cls='warn';
+        reason=spainEdge>0.12?'Value demasiado alto, puede ser cuota errónea':stale?'Cuota antigua':!sharpRef?'Referencia débil':'Sin confirmación de otra casa española';
+      }else if(betfairEdge!==null&&betfairEdge>=0.03){
+        head=betfair;headEdge=betfairEdge;status='REVISAR';cls='warn';reason='Comprobar cuota y liquidez en Betfair.es';
+      }else if(generalEdge!==null&&generalEdge>=0.03){
+        head=best;headEdge=generalEdge;status='REVISAR';cls='warn';reason='Value solo en casa no española';
+      }else if(headEdge!==null&&headEdge>=0.015){
+        status='CERCA';cls='';reason='Cerca de value, todavía no claro';
+      }
+      let score=(cls==='ok'?100:cls==='warn'?65:status==='CERCA'?35:0)+Math.min(Math.max(headEdge||0,0),0.12)*220+fair*10+(pair.confidence||0.8)*5;
+      if(cls==='warn'&&head===best&&!SPAIN_BOOKS.has(head.key)&&head.key!=='betfair_ex_eu')score-=15;
+      if(modelProb!==null&&fair-modelProb>0.08)score-=Math.min(12,(fair-modelProb-0.08)*80);
+      const selection=pair.market==='Ambos marcan'?'Ambos marcan '+label:pair.market==='Hándicap'?'Hándicap '+label:pair.market+' '+label;
+      picks.push({
+        id:(ev.id||'')+'|'+pair.key+'|'+side,
+        match:ev.home_team+' - '+ev.away_team,home:ev.home_team,away:ev.away_team,
+        league:item?item.league:'',leagueKey:item?item.leagueKey:'',date:ev.commence_time||(item?item.ev.commence_time:''),
+        market:pair.market,selection,label,fair,modelProb,price:head.price,book:head.book,bookKey:head.key,
+        edge:headEdge,spainEdge,secondSpainEdge,betfairEdge,generalEdge,status,reason,cls,score,
+        refBook:pair.book,confidence:pair.confidence
+      });
+    });
+  });
+  return picks.sort((a,b)=>b.score-a.score);
+}
+function marketPickButton(p,cls){
+  return '<button class="'+cls+'" onclick="savePick(this)" data-match="'+esc(p.match)+'" data-league="'+esc(p.league)+'" data-selection="'+esc(p.selection)+'" data-odds="'+p.price+'" data-book="'+esc(p.book)+'" data-fair="'+p.fair+'" data-edge="'+p.edge+'" data-date="'+esc(p.date||'')+'">Guardar pick</button>';
+}
+function fmtSignedPct(e){return e===null||e===undefined||!isFinite(e)?'—':(e>=0?'+':'')+(e*100).toFixed(1)+'%';}
+function renderMarketValueList(item){
+  const picks=(item&&item.marketPicks)||[];
+  if(!picks.length)return '<div class="empty"><b>Sin mercados en el feed</b>No han llegado goles, ambos marcan, hándicap, córners ni tarjetas para este partido.</div>';
+  const interesting=picks.filter(p=>p.edge>=0.015);
+  const shown=(interesting.length?interesting:picks.slice(0,3)).slice(0,8);
+  const cards=shown.map(p=>'<div class="market-value '+p.cls+'"><div class="market-value-head"><div><div class="pick-market">'+esc(p.market)+'</div><b>'+esc(p.selection)+'</b></div><span class="badge '+(p.cls==='ok'?'value':p.cls==='warn'?'review':'')+'">'+esc(p.status)+' '+fmtSignedPct(p.edge)+'</span></div>'
+    +'<div class="pick-numbers"><div><span>Cuota</span><b>'+Number(p.price).toFixed(2)+'</b></div><div><span>Prob. real</span><b>'+pctFmt(p.fair,1)+'</b></div><div><span>Value</span><b>'+fmtSignedPct(p.edge)+'</b></div></div>'
+    +'<div class="pick-meta">'+esc(p.book)+' · referencia '+esc(p.refBook)+(p.modelProb!==null?' · modelo '+pctFmt(p.modelProb,1):'')+(p.reason?'<br>'+esc(p.reason):'')+'</div>'
+    +(p.edge>=0.015?marketPickButton(p,'ghost'):'')+'</div>').join('');
+  const all=picks.slice().sort((a,b)=>a.market.localeCompare(b.market)||b.edge-a.edge).map(p=>'<div style="display:flex;justify-content:space-between;gap:10px;padding:6px 0;border-bottom:1px solid #22385e"><span>'+esc(p.selection)+'</span><span class="'+p.cls+'"><b>'+p.price+'</b> · '+pctFmt(p.fair,1)+' · '+fmtSignedPct(p.edge)+'</span></div>').join('');
+  return '<h3>Value en mercados · sin 1X2</h3>'+(interesting.length?'':'<p class="warn">No hay value claro en este partido. Te muestro las opciones más cercanas.</p>')
+    +'<div class="market-value-list">'+cards+'</div>'
+    +'<details class="league-picker"><summary>Ver todas las líneas comprobadas ('+picks.length+')</summary><div style="margin-top:10px">'+all+'</div><p class="detail-note">Probabilidad real sin margen de la casa de referencia. En tarjetas, una línea con “pts” es de puntos de amonestación, no número de tarjetas.</p></details>';
+}
+function renderRealMarkets(ev,item){
+  const picks=analyseMarketEvent(ev,item);
+  if(item)item.marketPicks=picks;
+  return renderMarketValueList(item||{ev,league:'',marketPicks:picks});
 }
 async function loadRealMarkets(btn){
-  if(!confirm('Consultar mercados reales de este partido puede gastar hasta 5 créditos si no está en caché. ¿Seguir?'))return;
+  if(!confirm('Comprobar value en goles, ambos marcan, hándicap, córners y tarjetas puede gastar hasta 5 créditos si no está en caché. ¿Seguir?'))return;
   const box=btn.parentElement.querySelector('.realMarkets');
-  btn.disabled=true;box.textContent='Cargando mercados…';
+  btn.disabled=true;box.innerHTML='<div class="loading">Comprobando todos los mercados…</div>';
   try{
     const res=await api('/api/event-markets?league='+encodeURIComponent(btn.dataset.league)+'&event='+encodeURIComponent(btn.dataset.event));
-    box.innerHTML=renderRealMarkets(res.data);
+    const item=(lastAnalysed||[]).find(x=>String(x.ev.id)===String(btn.dataset.event));
+    box.innerHTML=renderRealMarkets(res.data,item);
     loadStatus(0);
   }catch(e){box.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
   finally{btn.disabled=false;}
 }
+function madridDateKey(value){
+  try{return new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Madrid',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(value));}
+  catch(e){return new Date(value).toISOString().slice(0,10);}
+}
+function selectDailyCandidates(analysed,limit=8){
+  const now=Date.now(),today=madridDateKey(now);
+  const priority={'soccer_spain_la_liga':30,'soccer_epl':28,'soccer_italy_serie_a':26,'soccer_germany_bundesliga':25,'soccer_france_ligue_one':24,'soccer_uefa_champs_league':29,'soccer_uefa_europa_league':23,'soccer_spain_segunda_division':22,'soccer_netherlands_eredivisie':21,'soccer_portugal_primeira_liga':20,'soccer_efl_champ':18};
+  const scored=(analysed||[]).filter(item=>{
+    const t=Date.parse(item.ev.commence_time||'');
+    return item.ev.id&&item.leagueKey&&!item.leagueKey.startsWith('extra:')&&isFinite(t)&&t>now-10*60*1000&&t<now+36*3600*1000;
+  }).map(item=>{
+    if(!item.model)item.model=modelMetrics(item.ev,item.lines,item.leagueKey);
+    const t=Date.parse(item.ev.commence_time),hours=(t-now)/3600000;
+    let score=(madridDateKey(t)===today?35:0)+(priority[item.leagueKey]||10)+Math.max(0,12-hours/3);
+    if(item.model){
+      [item.model.over25,item.model.btts,item.model.corners95,item.model.cards45].forEach(p=>{score+=Math.max(0,1-Math.abs(p-0.55)/0.45)*8;});
+    }
+    const disagreement=Math.max(...item.lines.map(x=>Math.max(x.spainEdge??-9,x.betfairEdge??-9)),-9);
+    if(disagreement>-9)score+=Math.min(Math.max(disagreement,0),0.08)*120;
+    if(item.lines.some(x=>x.bestSpain))score+=8;
+    else if(item.lines.some(x=>x.betfair))score+=4;
+    return {item,score};
+  }).sort((a,b)=>b.score-a.score);
+  const chosen=[],perLeague={};
+  scored.forEach(x=>{
+    if(chosen.length>=limit)return;
+    const n=perLeague[x.item.leagueKey]||0;
+    if(n>=2)return;
+    chosen.push(x.item);perLeague[x.item.leagueKey]=n+1;
+  });
+  scored.forEach(x=>{if(chosen.length<limit&&!chosen.includes(x.item))chosen.push(x.item);});
+  return chosen;
+}
+function selectTopDailyPicks(allPicks){
+  let pool=(allPicks||[]).filter(p=>p.fair>=0.32&&p.fair<=0.78&&p.price>=1.32&&p.price<=3.4&&p.edge>=0.005);
+  if(pool.length<3)pool=(allPicks||[]).filter(p=>p.fair>=0.30&&p.fair<=0.82&&p.price>=1.25&&p.price<=3.8&&p.edge>=-0.01);
+  const chosen=[],usedMatches=new Set(),marketCount={};
+  while(chosen.length<3){
+    let best=null,bestAdjusted=-Infinity;
+    pool.forEach(p=>{
+      if(usedMatches.has(p.match))return;
+      const adjusted=p.score-(marketCount[p.market]||0)*6;
+      if(adjusted>bestAdjusted){best=p;bestAdjusted=adjusted;}
+    });
+    if(!best)break;
+    chosen.push(best);usedMatches.add(best.match);marketCount[best.market]=(marketCount[best.market]||0)+1;
+  }
+  return chosen;
+}
+function dailyPickCard(p,rank){
+  const when=p.date?new Date(p.date).toLocaleString('es-ES',{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+  return '<article class="daily-pick '+p.cls+'"><div class="rank">'+rank+'</div><div class="pick-market">'+esc(p.market)+' · '+esc(p.status)+'</div>'
+    +'<h3>'+esc(p.match)+'</h3><div class="pick-meta">'+esc(when)+' · '+esc(p.league)+'</div>'
+    +'<div class="pick-selection">'+esc(p.selection)+'</div>'
+    +'<div class="pick-numbers"><div><span>Cuota</span><b>'+Number(p.price).toFixed(2)+'</b></div><div><span>Prob. real</span><b>'+pctFmt(p.fair,1)+'</b></div><div><span>Value</span><b>'+fmtSignedPct(p.edge)+'</b></div></div>'
+    +'<div class="pick-meta">'+esc(p.book)+' · referencia '+esc(p.refBook)+(p.reason?'<br>'+esc(p.reason):'')+'</div>'
+    +'<div style="margin-top:11px">'+marketPickButton(p,'primary')+'</div></article>';
+}
+function renderDailyPicks(data){
+  const html=!data||!data.picks||!data.picks.length
+    ? '<div class="daily-panel"><div class="daily-head"><div><h2>3 mejores picks del día</h2><p>Sin 1X2 · goles, ambos marcan, hándicap, córners y tarjetas.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar</button></div><div class="empty"><b>Todavía no están lanzados</b>Pulsa Lanzar y reviso a fondo los partidos con más opciones de hoy.</div></div>'
+    : '<div class="daily-panel"><div class="daily-head"><div><h2>'+(data.date===madridDateKey(Date.now())?'3 mejores picks del día':'Últimos 3 picks lanzados')+'</h2><p>Sin 1X2 · '+data.checked+' partidos comprobados a fondo'+(data.generatedAt?' · '+new Date(data.generatedAt).toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'}):'')+'</p></div><button class="ghost" onclick="generateDailyPicks()">Actualizar</button></div>'
+      +'<div class="daily-grid">'+data.picks.map((p,i)=>dailyPickCard(p,i+1)).join('')+'</div>'
+      +(data.picks.length<3?'<p class="warn">Solo han salido '+data.picks.length+' opciones razonables. No fuerzo picks sin value.</p>':'')
+      +'<p class="detail-note">Verde: value confirmado en España. Ámbar: revisar cuota exacta antes de apostar. Si pone CERCA, no es value claro todavía.</p></div>';
+  ['dailyPicksHome','dailyPicksPanel'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML=html;});
+}
+function renderDailyLoading(text){
+  const html='<div class="daily-panel"><div class="daily-head"><div><h2>3 mejores picks del día</h2><p>Sin 1X2 · buscando en todos los mercados.</p></div></div><div class="loading">'+esc(text)+'</div></div>';
+  ['dailyPicksHome','dailyPicksPanel'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML=html;});
+}
+function loadStoredDailyPicks(){
+  try{return JSON.parse(localStorage.getItem('dailyPicksV12')||'null');}catch(e){return null;}
+}
+async function generateDailyPicks(){
+  showScreen('prepartido');setScanGroup('principales');applyProfile('todos');
+  if(!confirm('Lanzar los 3 mejores picks sin 1X2. Reviso las ligas principales y compruebo todos los mercados de hasta 8 partidos. Si no están en caché puede gastar créditos. ¿Seguir?')){
+    renderDailyPicks(loadStoredDailyPicks());return;
+  }
+  renderDailyLoading('Buscando partidos de hoy en las ligas principales…');
+  const analysed=await scanOdds('principales',{skipConfirm:true});
+  if(!analysed){renderDailyPicks(loadStoredDailyPicks());return;}
+  const candidates=selectDailyCandidates(analysed,8);
+  if(!candidates.length){
+    const data={date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,picks:[]};
+    localStorage.setItem('dailyPicksV12',JSON.stringify(data));renderDailyPicks(data);return;
+  }
+  const allPicks=[];let checked=0;
+  for(let i=0;i<candidates.length;i++){
+    const item=candidates[i];
+    renderDailyLoading('Comprobando mercados '+(i+1)+'/'+candidates.length+': '+item.ev.home_team+' - '+item.ev.away_team);
+    try{
+      const res=await api('/api/event-markets?league='+encodeURIComponent(item.leagueKey)+'&event='+encodeURIComponent(item.ev.id));
+      item.marketPicks=analyseMarketEvent(res.data,item);
+      checked++;
+      allPicks.push(...item.marketPicks);
+    }catch(e){item.marketPicks=[];}
+  }
+  lastMeta='3 picks sin 1X2 · '+checked+' partidos comprobados en todos los mercados';
+  renderOdds(lastAnalysed,lastMeta);
+  const data={date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,picks:selectTopDailyPicks(allPicks)};
+  localStorage.setItem('dailyPicksV12',JSON.stringify(data));
+  renderDailyPicks(data);
+  loadStatus(0);
+  document.getElementById('dailyPicksPanel')?.scrollIntoView({behavior:'smooth',block:'start'});
+}
 function renderOdds(analysed,meta){
     const el=document.getElementById('odds');
     const fmtEdge=e=>e===null||e===undefined?'':(e>=0?'+':'')+(e*100).toFixed(1)+'%';
-    const allLines=analysed.flatMap(x=>x.lines);
-    const greenCount=allLines.filter(x=>x.cls==='ok').length;
-    const warnCount=allLines.filter(x=>x.cls==='warn').length;
+    const allMarketPicks=analysed.flatMap(x=>x.marketPicks||[]);
+    const greenCount=allMarketPicks.filter(x=>x.cls==='ok').length;
+    const warnCount=allMarketPicks.filter(x=>x.cls==='warn').length;
+    const checkedCount=analysed.filter(x=>x.marketPicks).length;
     const onlySpain=document.getElementById('onlySpain')&&document.getElementById('onlySpain').checked;
     const showAll=document.getElementById('showAll')&&document.getElementById('showAll').checked;
     const fVal=id=>document.getElementById(id)?.value||'';
@@ -1006,65 +1205,51 @@ function renderOdds(analysed,meta){
       return true;
     };
     let ordered=analysed.filter(matchPass);
+    const bestMarketScore=item=>Math.max(...(item.marketPicks||[]).map(x=>x.score),-9);
+    const bestMarketEdge=item=>Math.max(...(item.marketPicks||[]).map(x=>x.edge??-9),-9);
     if(sortBy==='time')ordered.sort((a,b)=>String(a.ev.commence_time||'').localeCompare(String(b.ev.commence_time||'')));
-    else if(sortBy==='edge')ordered.sort((a,b)=>Math.max(...b.lines.map(x=>x.headEdge??-9))-Math.max(...a.lines.map(x=>x.headEdge??-9)));
-    else if(sortBy==='prob')ordered.sort((a,b)=>Math.max(...b.lines.map(x=>x.fair??0))-Math.max(...a.lines.map(x=>x.fair??0)));
+    else if(sortBy==='edge')ordered.sort((a,b)=>bestMarketEdge(b)-bestMarketEdge(a));
+    else if(sortBy==='prob')ordered.sort((a,b)=>Math.max(...(b.marketPicks||[]).map(x=>x.fair??0),b.model?.over25||0)-Math.max(...(a.marketPicks||[]).map(x=>x.fair??0),a.model?.over25||0));
     else if(sortBy==='league')ordered.sort((a,b)=>a.league.localeCompare(b.league));
-    else ordered.sort((a,b)=>b.maxScore-a.maxScore);
-    const visibleCount=ordered.flatMap(x=>x.lines).filter(isShown).length;
+    else ordered.sort((a,b)=>(bestMarketScore(b)-bestMarketScore(a))||String(a.ev.commence_time||'').localeCompare(String(b.ev.commence_time||'')));
     const rows=ordered.map(item=>{
       const {ev,lines,ref,league,leagueKey,delayed}=item;
       const shown=lines.filter(isShown);
-      if(!shown.length) return '';
+      const marketPicks=item.marketPicks||[];
+      const marketShown=marketPicks.filter(x=>(minEdge===null||x.edge>=minEdge/100)&&(minProb===null||x.fair>=minProb/100)&&(minOdds===null||x.price>=minOdds)&&(maxOdds===null||x.price<=maxOdds));
+      const include=showAll||marketShown.some(x=>x.cls==='ok'||x.cls==='warn'||x.edge>=0.015)||(!item.marketPicks&&shown.length>0);
+      if(!include) return '';
       if(!item.model)item.model=modelMetrics(ev,lines,leagueKey);
       const when=ev.commence_time?new Date(ev.commence_time).toLocaleString('es-ES',{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
-      const hasValue=shown.some(x=>x.cls==='ok'),hasReview=shown.some(x=>x.cls==='warn');
-      const bestEdge=Math.max(...shown.map(x=>x.headEdge??-9));
-      const badge=hasValue?'<span class="badge value">VALUE '+fmtEdge(bestEdge)+'</span>':hasReview?'<span class="badge review">REVISAR '+fmtEdge(bestEdge)+'</span>':bestEdge>=0.015?'<span class="badge">CERCA '+fmtEdge(bestEdge)+'</span>':'<span class="badge">SIN VALUE</span>';
+      const bestMarket=marketPicks.length?marketPicks.slice().sort((a,b)=>b.score-a.score)[0]:null;
+      const hasValue=marketPicks.some(x=>x.cls==='ok'),hasReview=marketPicks.some(x=>x.cls==='warn');
+      const badge=!item.marketPicks?'<span class="badge">MERCADOS SIN COMPROBAR</span>':bestMarket&&bestMarket.cls==='ok'?'<span class="badge value">VALUE '+fmtEdge(bestMarket.edge)+'</span>':bestMarket&&bestMarket.cls==='warn'?'<span class="badge review">REVISAR '+fmtEdge(bestMarket.edge)+'</span>':bestMarket&&bestMarket.edge>=0.015?'<span class="badge">CERCA '+fmtEdge(bestMarket.edge)+'</span>':'<span class="badge">SIN VALUE EN MERCADOS</span>';
       const orderedLines=lines.slice().sort((a,b)=>{
         const rank=x=>x.name===ev.home_team?0:x.name==='Draw'?1:x.name===ev.away_team?2:3;
         return rank(a)-rank(b);
       });
-      const pickButton=(x,label,cls)=>'<button class="'+cls+'" onclick="savePick(this)" data-match="'+esc(ev.home_team+' - '+ev.away_team)+'" data-league="'+esc(league)+'" data-selection="'+esc(label)+'" data-odds="'+x.head.price+'" data-book="'+esc(x.head.book)+'" data-fair="'+(x.fair??'')+'" data-edge="'+(x.headEdge??'')+'" data-date="'+esc(ev.commence_time||'')+'">Guardar pick</button>';
       const oddsBoxes=orderedLines.map(x=>{
         const short=x.name===ev.home_team?'1':x.name==='Draw'?'X':x.name===ev.away_team?'2':x.name;
         const label=x.name==='Draw'?'Empate':x.name;
-        const boxCls=x.cls==='ok'?'value':x.cls==='warn'?'review':'';
-        const edgeCls=x.headEdge!==null&&x.headEdge>=0?'pos':'neg';
-        const save=(x.cls==='ok'||x.cls==='warn'||x.headEdge>=0.015)?pickButton(x,label,'save-mini'):'';
-        return '<div class="odds-box '+boxCls+'"><div class="sel">'+esc(short)+' · '+esc(label)+'</div><div class="price">'+x.head.price+'</div><div class="prob">Prob. real '+(x.fair===null?'—':(x.fair*100).toFixed(1)+'%')+'</div><div class="edge '+edgeCls+'">Value '+fmtEdge(x.headEdge)+'</div><div class="book">'+esc(x.head.book)+'</div>'+save+'</div>';
+        return '<div class="odds-box"><div class="sel">'+esc(short)+' · '+esc(label)+'</div><div class="price">'+x.head.price+'</div><div class="prob">Prob. referencia '+(x.fair===null?'—':(x.fair*100).toFixed(1)+'%')+'</div><div class="book">'+esc(x.head.book)+'</div></div>';
       }).join('');
-      const detailLines=shown.map(x=>{
-        const label=x.name==='Draw'?'Empate':x.name;
-        let generalTxt='';
-        if(!onlySpain){
-          generalTxt=x.v===x.head
-            ?(x.second?'Segunda casa: '+x.second.price+' ('+esc(x.second.book)+') · value '+fmtEdge(x.secondEdge):'Sin segunda casa')
-            :'Mejor general: '+x.v.price+' ('+esc(x.v.book)+') · value '+fmtEdge(x.edge)+(x.second?' · segunda: '+x.second.price+' ('+esc(x.second.book)+')':'');
-        }
-        let spainTxt='';
-        if(!x.bestSpain) spainTxt='Sin casa española en el feed';
-        else if(x.head===x.bestSpain) spainTxt=x.secondSpain?'Confirmación España: '+x.secondSpain.price+' ('+esc(x.secondSpain.book)+') · value '+fmtEdge(x.secondSpainEdge):'Sin segunda casa española en el feed';
-        else spainTxt='Mejor española: '+x.bestSpain.price+' ('+esc(x.bestSpain.book)+') · value '+fmtEdge(x.spainEdge)+(x.secondSpain?' · segunda española: '+x.secondSpain.price+' ('+esc(x.secondSpain.book)+')':'');
-        const betfairTxt=(x.betfair&&x.head!==x.betfair)?'Betfair: '+x.betfair.price+' · value '+fmtEdge(x.betfairEdge)+' · comprobar en Betfair.es':'';
-        const ageTxt=x.head.updated?'cuota de hace '+Math.max(0,Math.round((Date.now()-x.head.updated)/60000))+' min':'';
-        const details=[generalTxt,spainTxt,betfairTxt,ageTxt].filter(Boolean).join('<br>');
-        return '<div class="line-detail"><b>'+esc(label)+' · '+x.head.price+' ('+esc(x.head.book)+')</b>'+(x.status?' · <span class="'+x.cls+'">'+esc(x.status)+'</span>':'')+(x.reason?'<div class="warn">'+esc(x.reason)+'</div>':'')+'<div class="muted">'+details+'</div>'+pickButton(x,label,'ghost')+'</div>';
-      }).join('');
-      const strip=item.model?'<div class="market-strip"><span>Over 2.5 <b>'+pctFmt(item.model.over25)+'</b></span><span>Ambos marcan <b>'+pctFmt(item.model.btts)+'</b></span><span>Córners 9.5 <b>'+pctFmt(item.model.corners95)+'</b></span><span>Tarjetas 4.5 <b>'+pctFmt(item.model.cards45)+'</b></span></div>':'<div class="market-strip"><span>Sin modelo de mercados</span></div>';
+      const strip=bestMarket&&bestMarket.edge>=0.015
+        ? '<div class="market-strip"><span>'+esc(bestMarket.selection)+' <b>'+Number(bestMarket.price).toFixed(2)+'</b></span><span>Value <b>'+fmtEdge(bestMarket.edge)+'</b></span><span>'+esc(bestMarket.book)+'</span></div>'
+        : item.model?'<div class="market-strip"><span>Over 2.5 <b>'+pctFmt(item.model.over25)+'</b></span><span>Ambos marcan <b>'+pctFmt(item.model.btts)+'</b></span><span>Córners 9.5 <b>'+pctFmt(item.model.corners95)+'</b></span><span>Tarjetas 4.5 <b>'+pctFmt(item.model.cards45)+'</b></span></div>':'<div class="market-strip"><span>Sin modelo de mercados</span></div>';
       return '<article class="match-card '+(hasValue?'has-value':hasReview?'has-review':'')+'">'
         +'<div class="match-top"><span>'+esc(when)+' · '+esc(league)+'</span>'+badge+'</div>'
         +'<div class="teams"><span>'+esc(ev.home_team)+'</span><span>'+esc(ev.away_team)+'</span></div>'
-        +'<div class="odds-grid">'+oddsBoxes+'</div>'
+        +'<div class="ref-label">1X2 solo referencia · no es pick</div><div class="odds-grid">'+oddsBoxes+'</div>'
         +'<div class="match-foot">'+strip+'<button class="analyse-btn" onclick="toggleDetail(this)">Analizar</button></div>'
-        +'<div class="match-detail">'+detailLines+probabilityHtml(ev,lines,ref,leagueKey,delayed)+(ref?'<p class="detail-note">Probabilidad calculada desde '+esc(ref.title)+' sin margen. Comprueba siempre la cuota exacta en la casa española.</p>':'')+'</div>'
+        +'<div class="match-detail">'+(item.marketPicks?renderMarketValueList(item):'')+probabilityHtml(ev,lines,ref,leagueKey,delayed)+(ref?'<p class="detail-note">El 1X2 de '+esc(ref.title)+' solo sirve como referencia. Los picks salen de goles, ambos marcan, hándicap, córners y tarjetas.</p>':'')+'</div>'
         +'</article>';
     }).filter(Boolean).join('');
     const homeGreen=document.getElementById('homeGreen'),homeWarn=document.getElementById('homeWarn'),homeMatches=document.getElementById('homeMatches');
     if(homeGreen)homeGreen.textContent=greenCount;
     if(homeWarn)homeWarn.textContent=warnCount;
     if(homeMatches)homeMatches.textContent=analysed.length;
-    el.innerHTML='<div class="summary-bar"><span class="pill green">'+greenCount+' value verdes</span><span class="pill amber">'+warnCount+' para revisar</span><span class="pill">'+ordered.length+' partidos</span><span class="pill">'+esc(meta)+'</span></div>'
+    el.innerHTML='<div class="summary-bar"><span class="pill green">'+greenCount+' value en mercados</span><span class="pill amber">'+warnCount+' para revisar</span><span class="pill">'+checkedCount+' partidos comprobados a fondo</span><span class="pill">'+ordered.length+' partidos</span><span class="pill">'+esc(meta)+'</span></div>'
+      +(checkedCount?'':'<div class="empty" style="margin-bottom:12px"><b>Los mercados todavía no están comprobados</b>Pulsa Lanzar 3 picks de hoy o abre Analizar en un partido para comprobar todos sus mercados.<br><br><button class="primary" onclick="generateDailyPicks()">Lanzar 3 picks de hoy</button></div>')
       +(rows||'<div class="empty"><b>Sin partidos con este perfil</b>Prueba Todos los partidos o limpia los filtros.<br><br><button class="primary" onclick="applyProfile(\'todos\')">Ver todos</button> <button class="ghost" onclick="clearFilters()">Limpiar filtros</button></div>');
     if(document.getElementById('autoAlarms')?.checked)checkAlarms(false);
 }
@@ -1078,7 +1263,7 @@ function showScreen(name){
 function go(id){showScreen(['clasificacion','calculadora','conexiones'].includes(id)?'mas':id);}
 function setScanGroup(group){selectedScanGroup=group;document.querySelectorAll('#scanSegmented button').forEach(b=>b.classList.toggle('active',b.dataset.scan===group));}
 function scanSelected(){scanOdds(selectedScanGroup);}
-function startValue(){showScreen('prepartido');applyProfile('value');setScanGroup('principales');scanOdds('principales');}
+function startValue(){generateDailyPicks();}
 function toggleFilters(){const p=document.getElementById('filterPanel');p.hidden=!p.hidden;}
 function openLive(){showScreen('directo');document.getElementById('liveTab')?.classList.add('active');document.getElementById('fixturesTab')?.classList.remove('active');loadLive();}
 function openFixtures(){showScreen('directo');document.getElementById('fixturesTab')?.classList.add('active');document.getElementById('liveTab')?.classList.remove('active');loadFixtures();}
@@ -1150,16 +1335,15 @@ async function enableNotifications(){
 }
 function checkAlarms(manual=true){
   const out=document.getElementById('alarmsOut');if(!out)return;
-  if(!lastAnalysed){out.innerHTML='<div class="empty"><b>Primero busca en Prepartido</b>Después vuelve aquí para comprobar alarmas.</div>';return;}
+  const all=(lastAnalysed||[]).flatMap(item=>item.marketPicks||[]);
+  if(!all.length){out.innerHTML='<div class="empty"><b>Primero lanza los 3 picks de hoy</b>Las alarmas ahora miran goles, ambos marcan, hándicap, córners y tarjetas. Nunca 1X2.<br><br><button class="primary" onclick="generateDailyPicks()">Lanzar 3 picks de hoy</button></div>';return;}
   const minEdge=(parseFloat(document.getElementById('alarmEdge').value)||0)/100;
   const minProb=(parseFloat(document.getElementById('alarmProb').value)||0)/100;
-  const hits=[];
-  lastAnalysed.forEach(item=>item.lines.forEach(x=>{if(x.headEdge!==null&&x.headEdge>=minEdge&&(x.fair||0)>=minProb)hits.push({item,x});}));
-  hits.sort((a,b)=>b.x.headEdge-a.x.headEdge);
-  out.innerHTML=hits.length?hits.slice(0,20).map(({item,x})=>'<div class="line-detail"><b>'+esc(item.ev.home_team)+' - '+esc(item.ev.away_team)+'</b><div class="muted">'+esc(item.league)+'</div><span class="ok">'+esc(x.name==='Draw'?'Empate':x.name)+' '+x.head.price+' ('+esc(x.head.book)+') · value '+(x.headEdge*100).toFixed(1)+'%</span></div>').join(''):'<div class="empty"><b>Sin alarmas</b>Ninguna cuota supera esos filtros.</div>';
-  const sig=hits.slice(0,5).map(({item,x})=>item.ev.home_team+x.name+x.head.price).join('|');
+  const hits=all.filter(x=>x.edge>=minEdge&&x.fair>=minProb).sort((a,b)=>b.score-a.score);
+  out.innerHTML=hits.length?hits.slice(0,20).map(x=>'<div class="line-detail"><b>'+esc(x.match)+'</b><div class="muted">'+esc(x.league)+' · '+esc(x.market)+'</div><span class="'+x.cls+'">'+esc(x.selection)+' '+Number(x.price).toFixed(2)+' ('+esc(x.book)+') · value '+fmtSignedPct(x.edge)+'</span></div>').join(''):'<div class="empty"><b>Sin alarmas</b>Ningún mercado supera esos filtros.</div>';
+  const sig=hits.slice(0,5).map(x=>x.match+x.selection+x.price).join('|');
   if(hits.length&&'Notification' in window&&Notification.permission==='granted'&&(manual||sessionStorage.getItem('lastAlarmSig')!==sig)){
-    new Notification('Value Bets: '+hits.length+' alarmas',{body:hits[0].item.ev.home_team+' - '+hits[0].item.ev.away_team+' · edge '+(hits[0].x.headEdge*100).toFixed(1)+'%'});
+    new Notification('Value en mercados: '+hits.length+' alarmas',{body:hits[0].match+' · '+hits[0].selection+' · value '+fmtSignedPct(hits[0].edge)});
     sessionStorage.setItem('lastAlarmSig',sig);
   }
 }
@@ -1208,9 +1392,9 @@ async function loadOdds(force=0){
     renderOdds(lastAnalysed,lastMeta);
   }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
 }
-async function scanOdds(group){
+async function scanOdds(group,options={}){
   const keys=SCAN_GROUPS[group]||[];
-  if(!confirm('Buscar en '+keys.length+' competiciones. Las ligas guardadas en caché no gastan llamadas. ¿Seguir?')) return;
+  if(!options.skipConfirm&&!confirm('Buscar en '+keys.length+' competiciones. Las ligas guardadas en caché no gastan llamadas. ¿Seguir?')) return null;
   const el=document.getElementById('odds');
   let active=null;
   try{
@@ -1235,6 +1419,7 @@ async function scanOdds(group){
   lastMeta=todo.length+' competiciones revisadas'+(skipped?' · '+skipped+' fuera de temporada':'')+(errors?' · '+errors+' sin datos':'');
   renderOdds(lastAnalysed,lastMeta);
   loadStatus(0);
+  return analysed;
 }
 async function loadStandings(){
   const el=document.getElementById('standings');el.innerHTML='<div class="loading">Cargando clasificación…</div>';
@@ -1256,7 +1441,7 @@ document.getElementById('autoLive').addEventListener('change',e=>{
   if(timer) clearInterval(timer);
   if(e.target.checked){loadLive();timer=setInterval(loadLive,300000);}
 });
-refreshPresets();renderPicks();showScreen('inicio');loadStatus(0);
+refreshPresets();renderPicks();renderDailyPicks(loadStoredDailyPicks());showScreen('inicio');loadStatus(0);
 </script></body></html>
 """
 
