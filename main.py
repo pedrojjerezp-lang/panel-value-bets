@@ -1,5 +1,5 @@
 
-import os, json, sqlite3, time, datetime, csv, io, re, unicodedata, difflib
+import os, json, sqlite3, time, datetime, csv, io, re, unicodedata, difflib, html
 from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import HTMLResponse
@@ -866,9 +866,7 @@ def understat_team_summary(teams, target, venue):
 @app.get("/api/auto-stats")
 async def auto_stats(request: Request, league: str, home: str, away: str):
     require_auth(request)
-    cfg = AUTO_STATS_LEAGUES.get(league)
-    if not cfg:
-        return {"source": "none", "data": {"supported": False, "reason": "Liga sin forma automática todavía"}}
+    cfg = AUTO_STATS_LEAGUES.get(league) or {}
     home_stats = away_stats = None
     home_extra = away_extra = None
     league_avg = None
@@ -913,8 +911,6 @@ async def auto_stats(request: Request, league: str, home: str, away: str):
                 league_avg = csv_league_averages(rows)
             if home_extra or away_extra:
                 sources.append("córners y tarjetas automáticos" if cfg.get("csv") else "forma automática")
-    if not home_stats and not away_stats:
-        return {"source": "none", "data": {"supported": False, "reason": "No se han podido emparejar los equipos"}}
     def merge(base, extra):
         out = dict(base or {})
         if extra:
@@ -935,6 +931,19 @@ async def auto_stats(request: Request, league: str, home: str, away: str):
             sources.append("xG estimado por tiros")
     except Exception:
         pass
+    try:
+        home_statshub = await statshub_team_stats(home, "home")
+        away_statshub = await statshub_team_stats(away, "away")
+        if home_statshub:
+            home_out = _merge_statshub_team(home_out, home_statshub)
+        if away_statshub:
+            away_out = _merge_statshub_team(away_out, away_statshub)
+        if home_statshub or away_statshub:
+            sources.append("estadísticas StatsHub")
+    except Exception:
+        pass
+    if not home_out and not away_out:
+        return {"source": "none", "data": {"supported": False, "reason": "No se han podido emparejar los equipos"}}
     combined = {
         "over25": _avg([home_out.get("over25"), away_out.get("over25")]),
         "btts": _avg([home_out.get("btts"), away_out.get("btts")]),
@@ -943,6 +952,15 @@ async def auto_stats(request: Request, league: str, home: str, away: str):
         "corners_over95": _avg([home_out.get("corners_over95"), away_out.get("corners_over95")]),
         "cards": _avg([home_out.get("cards"), away_out.get("cards")]),
         "cards_over45": _avg([home_out.get("cards_over45"), away_out.get("cards_over45")]),
+        "shots": _avg([home_out.get("shots_total"), away_out.get("shots_total")]),
+        "shots_on_target": _avg([home_out.get("sot_total"), away_out.get("sot_total")]),
+        "fouls": _avg([home_out.get("fouls_total"), away_out.get("fouls_total")]),
+        "tackles": _avg([home_out.get("tackles_total"), away_out.get("tackles_total")]),
+        "offsides": _avg([home_out.get("offsides_total"), away_out.get("offsides_total")]),
+        "throw_ins": _avg([home_out.get("throw_ins_total"), away_out.get("throw_ins_total")]),
+        "goal_kicks": _avg([home_out.get("goal_kicks_total"), away_out.get("goal_kicks_total")]),
+        "free_kicks": _avg([home_out.get("free_kicks_total"), away_out.get("free_kicks_total")]),
+        "statshub": _combined_statshub(home_out, away_out),
     }
     return {"source": "api", "data": {"supported": True, "sources": sources,
             "home": home_out, "away": away_out, "combined": combined, "leagueAvg": league_avg}}
@@ -964,20 +982,729 @@ def _pct_value(value):
     except Exception:
         return None
 
+
+PUBLIC_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (compatible; ValueStudio personal app)",
+    "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
+}
+
+async def _cached_public(cache_key, ttl, url, want_json=True, referer=None):
+    hit = cache_get(cache_key, ttl)
+    if hit:
+        data = hit.get("data")
+        if isinstance(data, dict) and data.get("__error"):
+            if hit.get("age_seconds", 0) < 900:
+                return None
+        else:
+            return data
+    headers = dict(PUBLIC_HEADERS)
+    headers["Accept"] = "application/json,text/plain,*/*" if want_json else "text/html,application/xhtml+xml,*/*"
+    if referer:
+        headers["Referer"] = referer
+    try:
+        async with httpx.AsyncClient(timeout=18, follow_redirects=True, headers=headers) as client:
+            r = await client.get(url)
+    except Exception:
+        cache_set(cache_key, {"__error": "network"})
+        return None
+    if r.status_code >= 400:
+        cache_set(cache_key, {"__error": r.status_code})
+        return None
+    if want_json:
+        try:
+            data = r.json()
+        except Exception:
+            cache_set(cache_key, {"__error": "json"})
+            return None
+    else:
+        data = (r.text or "")[:2500000]
+    cache_set(cache_key, data)
+    return data
+
+def _missing_detail(item, source):
+    if not isinstance(item, dict):
+        return None
+    player = item.get("player") if isinstance(item.get("player"), dict) else item
+    name = player.get("name") or player.get("shortName") or item.get("name") or item.get("playerName")
+    if not name:
+        return None
+    reason = item.get("reason") or item.get("type") or item.get("status") or item.get("cause") or player.get("reason") or ""
+    if isinstance(reason, dict):
+        reason = reason.get("name") or reason.get("type") or ""
+    text = " ".join(str(item.get(k) or "") for k in ("reason", "type", "status", "cause")).lower()
+    doubtful = "doubt" in text or "duda" in text or item.get("doubtful") is True
+    return {"name": str(name), "reason": str(reason or ""), "doubtful": doubtful, "source": source}
+
+def _empty_injuries():
+    return {"home": 0, "away": 0, "homeDoubtful": 0, "awayDoubtful": 0,
+            "homeNames": [], "awayNames": [], "homeDetails": [], "awayDetails": []}
+
+def _injuries_from_details(home_details, away_details):
+    out = _empty_injuries()
+    for side, details in (("home", home_details or []), ("away", away_details or [])):
+        seen = set()
+        for detail in details:
+            if not detail or not detail.get("name"):
+                continue
+            key = norm_team(detail["name"])
+            if key in seen:
+                continue
+            seen.add(key)
+            out[side + "Details"].append(detail)
+            if detail.get("doubtful"):
+                out[side + "Doubtful"] += 1
+            else:
+                out[side] += 1
+                if len(out[side + "Names"]) < 8:
+                    out[side + "Names"].append(detail["name"])
+    return out
+
+def _merge_injuries(out, new):
+    if not new:
+        return
+    current = out.get("injuries") or _empty_injuries()
+    merged = {}
+    for side in ("home", "away"):
+        details = list(current.get(side + "Details") or []) + list(new.get(side + "Details") or [])
+        # Compatibilidad con fuentes que solo traen nombres.
+        known = {norm_team(d.get("name")) for d in details if isinstance(d, dict)}
+        for name in (current.get(side + "Names") or []) + (new.get(side + "Names") or []):
+            if norm_team(name) not in known:
+                details.append({"name": name, "reason": "", "doubtful": False, "source": ""})
+                known.add(norm_team(name))
+        merged[side] = details
+    result = _injuries_from_details(merged["home"], merged["away"])
+    for side in ("home", "away"):
+        result[side] = max(result[side], int(current.get(side) or 0), int(new.get(side) or 0))
+        result[side + "Doubtful"] = max(result[side + "Doubtful"], int(current.get(side + "Doubtful") or 0), int(new.get(side + "Doubtful") or 0))
+    out["injuries"] = result
+
+def _merge_lineups(out, new):
+    if not new or not (new.get("home") or new.get("away")):
+        return
+    current = out.get("lineups") or {}
+    if new.get("confirmed") or not (current.get("home") or current.get("away")):
+        out["lineups"] = new
+    elif new.get("predicted") and not current.get("predicted") and not current.get("confirmed"):
+        out["lineups"] = new
+
+def _add_source(out, source):
+    if source and source not in out["sources"]:
+        out["sources"].append(source)
+
+async def _sofascore_json(path, cache_key, ttl):
+    for host in ("https://www.sofascore.com", "https://api.sofascore.com"):
+        data = await _cached_public(cache_key + ":" + host.split("//")[1], ttl, host + path, True, "https://www.sofascore.com/")
+        if data is not None:
+            return data
+    return None
+
+async def sofascore_context(home, away, day):
+    try:
+        base_day = datetime.date.fromisoformat(str(day)[:10])
+    except Exception:
+        base_day = datetime.datetime.now(ZoneInfo("Europe/Madrid")).date()
+    event = None
+    for offset in (0, -1, 1):
+        event_day = (base_day + datetime.timedelta(days=offset)).isoformat()
+        data = await _sofascore_json("/api/v1/sport/football/scheduled-events/" + event_day,
+                                     "sofascore-events:v21:" + event_day, 6 * 3600)
+        rows = (data or {}).get("events") or []
+        best, best_score = None, 0.0
+        for row in rows:
+            home_name = (row.get("homeTeam") or {}).get("name") or (row.get("homeTeam") or {}).get("shortName") or ""
+            away_name = (row.get("awayTeam") or {}).get("name") or (row.get("awayTeam") or {}).get("shortName") or ""
+            hs, aws = _team_match_score(home, home_name), _team_match_score(away, away_name)
+            if hs >= 0.62 and aws >= 0.62 and (hs + aws) / 2 > best_score:
+                best, best_score = row, (hs + aws) / 2
+        if best:
+            event = best
+            break
+    if not event or not event.get("id"):
+        return None
+    event_id = event["id"]
+    start_ts = event.get("startTimestamp")
+    ttl = 1800
+    try:
+        if start_ts and int(start_ts) <= int(time.time()) + 3 * 3600:
+            ttl = 600
+    except Exception:
+        pass
+    data = await _sofascore_json("/api/v1/event/" + str(event_id) + "/lineups",
+                                 "sofascore-lineups:v21:" + str(event_id), ttl)
+    referee = event.get("referee") or {}
+    result = {"eventId": event_id, "referee": referee.get("name") if isinstance(referee, dict) else None,
+              "lineups": None, "injuries": None, "sources": []}
+    if not isinstance(data, dict):
+        return result if result["referee"] else None
+    confirmed = bool(data.get("confirmed"))
+    parsed = {"confirmed": confirmed, "predicted": False, "home": None, "away": None, "source": "Sofascore"}
+    details = {"home": [], "away": []}
+    for side in ("home", "away"):
+        side_data = data.get(side) or {}
+        players = side_data.get("players") or []
+        starters = [p for p in players if isinstance(p, dict) and not p.get("substitute")]
+        substitutes = [p for p in players if isinstance(p, dict) and p.get("substitute")]
+        formation = side_data.get("formation")
+        if formation or starters:
+            parsed[side] = {"formation": formation, "starters": len(starters),
+                            "substitutes": len(substitutes),
+                            "attackScore": _formation_attack_score(formation),
+                            "source": "Sofascore", "predicted": not confirmed}
+        for item in side_data.get("missingPlayers") or []:
+            detail = _missing_detail(item, "Sofascore")
+            if detail:
+                details[side].append(detail)
+    if parsed["home"] or parsed["away"]:
+        parsed["predicted"] = not confirmed
+        parsed["confirmed"] = bool(confirmed and parsed["home"] and parsed["away"] and
+                                   parsed["home"]["starters"] >= 11 and parsed["away"]["starters"] >= 11)
+        result["lineups"] = parsed
+        result["sources"].append("alineaciones Sofascore" if parsed["confirmed"] else "alineación prevista Sofascore")
+    if details["home"] or details["away"]:
+        result["injuries"] = _injuries_from_details(details["home"], details["away"])
+        result["sources"].append("bajas Sofascore")
+    return result
+
+def _slugify(text):
+    value = unicodedata.normalize("NFKD", str(text or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", "-", value).strip("-")
+
+def _statshub_slug_variants(team):
+    aliases = {
+        "man city": "manchester-city", "man united": "manchester-united", "wolves": "wolverhampton-wanderers",
+        "brighton": "brighton-and-hove-albion", "tottenham": "tottenham-hotspur", "west ham": "west-ham-united",
+        "newcastle": "newcastle-united", "nottm forest": "nottingham-forest", "athletic bilbao": "athletic-club",
+        "ath bilbao": "athletic-club", "ath madrid": "atletico-madrid", "sociedad": "real-sociedad",
+        "vallecano": "rayo-vallecano", "celta": "celta-vigo", "alaves": "deportivo-alaves", "betis": "real-betis",
+        "inter": "inter", "milan": "ac-milan", "roma": "as-roma", "lazio": "ss-lazio", "napoli": "ssc-napoli",
+        "dortmund": "borussia-dortmund", "mgladbach": "borussia-monchengladbach", "bayern": "bayern-munich",
+        "paris sg": "paris-saint-germain", "sp lisbon": "sporting-cp", "porto": "fc-porto", "braga": "sporting-braga",
+        "psv": "psv-eindhoven", "ajax": "ajax",
+    }
+    variants = []
+    for value in (aliases.get(norm_team(team)), _slugify(team), _slugify(norm_team(team))):
+        if value and value not in variants:
+            variants.append(value)
+    return variants[:5]
+
+def _statshub_fixture_link(text, home, away):
+    home_tokens = set(norm_team(home).split())
+    away_tokens = set(norm_team(away).split())
+    best, best_key = None, None
+    for slug, fixture_id in re.findall(r"/fixture/([a-z0-9\-]+)/(\d+)", text or ""):
+        words = set(slug.split("-"))
+        home_score = len(home_tokens & words) / max(1, len(home_tokens))
+        away_score = len(away_tokens & words) / max(1, len(away_tokens))
+        if home_score < 0.5 or away_score < 0.5:
+            continue
+        key = (home_score + away_score, int(fixture_id))
+        if best_key is None or key > best_key:
+            best, best_key = "https://www.statshub.com/fixture/" + slug + "/" + fixture_id, key
+    return best
+
+def _statshub_json_blobs(text):
+    blobs = []
+    for match in re.finditer(r'<script[^>]+type="application/json"[^>]*>(.*?)</script>', text or "", re.S | re.I):
+        try:
+            blobs.append(json.loads(html.unescape(match.group(1))))
+        except Exception:
+            pass
+    match = re.search(r'<script[^>]+id="__NEXT_DATA__"[^>]*>(.*?)</script>', text or "", re.S | re.I)
+    if match:
+        try:
+            blobs.append(json.loads(html.unescape(match.group(1))))
+        except Exception:
+            pass
+    return blobs
+
+
+# Registro extensible de métricas StatsHub: añadir un mercado futuro empieza por
+# declarar aquí su métrica y luego consumirla en el modelo JS.
+STATSHUB_METRICS = {
+    "goals": {"label": "Goles", "aliases": ["goals", "goal", "goals scored", "goals for", "gf"], "max": 6, "total_max": 9},
+    "xg": {"label": "xG", "aliases": ["xg", "expected goals", "expectedgoals", "npxg"], "max": 6, "total_max": 9},
+    "corners": {"label": "Córners", "aliases": ["corners", "corner kicks", "cornerkicks", "corners won"], "max": 14, "total_max": 24},
+    "cards": {"label": "Tarjetas", "aliases": ["cards", "total cards", "booking cards", "bookings"], "max": 8, "total_max": 14},
+    "yellow_cards": {"label": "Amarillas", "aliases": ["yellow cards", "yellowcards", "yellows"], "max": 8, "total_max": 14},
+    "red_cards": {"label": "Rojas", "aliases": ["red cards", "redcards", "reds"], "max": 2, "total_max": 4},
+    "shots": {"label": "Tiros", "aliases": ["shots", "total shots", "shots total", "attempts"], "max": 35, "total_max": 60},
+    "shots_on_target": {"label": "Tiros a puerta", "aliases": ["shots on target", "shots on goal", "shotsontarget", "sot"], "max": 18, "total_max": 32},
+    "fouls": {"label": "Faltas", "aliases": ["fouls", "fouls committed"], "max": 30, "total_max": 55},
+    "tackles": {"label": "Tackles", "aliases": ["tackles", "tackles won", "total tackles"], "max": 40, "total_max": 70},
+    "offsides": {"label": "Fueras de juego", "aliases": ["offsides", "offside"], "max": 10, "total_max": 18},
+    "possession": {"label": "Posesión", "aliases": ["possession", "ball possession", "possession percentage"], "max": 100, "total_max": 100},
+    "passes": {"label": "Pases", "aliases": ["passes", "total passes", "passes completed"], "max": 1000, "total_max": 1800},
+    "pass_accuracy": {"label": "Precisión pase", "aliases": ["pass accuracy", "passing accuracy", "pass completion"], "max": 100, "total_max": 100},
+    "crosses": {"label": "Centros", "aliases": ["crosses", "total crosses"], "max": 40, "total_max": 70},
+    "saves": {"label": "Paradas", "aliases": ["saves", "goalkeeper saves", "keeper saves"], "max": 15, "total_max": 28},
+    "throw_ins": {"label": "Saques de banda", "aliases": ["throw ins", "throwins", "throw-ins"], "max": 45, "total_max": 80},
+    "goal_kicks": {"label": "Saques de meta", "aliases": ["goal kicks", "goalkicks"], "max": 25, "total_max": 45},
+    "free_kicks": {"label": "Tiros libres", "aliases": ["free kicks", "freekicks"], "max": 30, "total_max": 55},
+    "clearances": {"label": "Despejes", "aliases": ["clearances", "total clearance", "total clearances"], "max": 60, "total_max": 110},
+    "interceptions": {"label": "Intercepciones", "aliases": ["interceptions", "interception won", "interceptions won"], "max": 35, "total_max": 65},
+    "touches_opp_box": {"label": "Toques área rival", "aliases": ["touches in opp box", "touches in opposition box", "touches opp box"], "max": 70, "total_max": 130},
+    "big_chances": {"label": "Ocasiones claras", "aliases": ["big chances", "big chance created", "big chances created"], "max": 12, "total_max": 22},
+    "penalties": {"label": "Penaltis", "aliases": ["penalties", "penalties won", "penalty kicks"], "max": 2, "total_max": 4},
+}
+
+def _norm_stat_key(value):
+    text = unicodedata.normalize("NFKD", str(value or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]", "", text)
+
+_STATSHUB_ALIASES = {}
+for _metric, _cfg in STATSHUB_METRICS.items():
+    _STATSHUB_ALIASES[_norm_stat_key(_metric)] = _metric
+    for _alias in _cfg["aliases"]:
+        _STATSHUB_ALIASES[_norm_stat_key(_alias)] = _metric
+
+def _statshub_metric_from_key(key):
+    nkey = _norm_stat_key(key)
+    if nkey in _STATSHUB_ALIASES:
+        return _STATSHUB_ALIASES[nkey], "for"
+    suffixes = [
+        ("against", "against"), ("conceded", "against"), ("allowed", "against"),
+        ("for", "for"), ("scored", "for"), ("won", "for"),
+        ("pergame", "for"), ("average", "for"), ("avg", "for"),
+        ("total", "total"), ("overall", "total"),
+    ]
+    for suffix, field in suffixes:
+        if nkey.endswith(suffix) and nkey[:-len(suffix)] in _STATSHUB_ALIASES:
+            return _STATSHUB_ALIASES[nkey[:-len(suffix)]], field
+    for prefix in ("avg", "average", "total"):
+        if nkey.startswith(prefix) and nkey[len(prefix):] in _STATSHUB_ALIASES:
+            return _STATSHUB_ALIASES[nkey[len(prefix):]], "total" if prefix == "total" else "for"
+    return None, None
+
+def _statshub_parse_team_stats(text, team, venue, url=None):
+    raw = html.unescape(text or "").replace("\\/", "/").replace("\\u0026", "&").replace("&quot;", '"')
+    blobs = _statshub_json_blobs(raw)
+    matches = None
+    match = re.search(r"\bM\s*(\d{1,2})\s*,\s*W\s*\d+\s*,\s*D\s*\d+\s*,\s*L\s*\d+", raw)
+    if match:
+        matches = int(match.group(1))
+
+    def find_matches(node, path=""):
+        nonlocal matches
+        if isinstance(node, dict):
+            for key, value in node.items():
+                nkey = _norm_stat_key(key)
+                new_path = path + "/" + str(key).lower()
+                if nkey in {"matches", "matchesplayed", "played", "gamesplayed", "appearances"} and "player" not in new_path:
+                    try:
+                        value = int(float(value))
+                        if 1 <= value <= 70 and (matches is None or value > matches):
+                            matches = value
+                    except Exception:
+                        pass
+                find_matches(value, new_path)
+        elif isinstance(node, list):
+            for value in node:
+                find_matches(value, path)
+    for blob in blobs:
+        find_matches(blob)
+
+    best = {}
+
+    def add(metric, field, value, score):
+        if metric not in STATSHUB_METRICS or value is None or isinstance(value, bool):
+            return
+        try:
+            value = float(str(value).replace("%", "").replace(",", "."))
+        except Exception:
+            return
+        if field in {"over25", "btts", "clean", "failed", "over95", "over45"}:
+            if value > 1:
+                value = value / 100.0
+            if not 0 <= value <= 1:
+                return
+        else:
+            cfg = STATSHUB_METRICS[metric]
+            limit = cfg["total_max"] if field == "total" else cfg["max"]
+            if metric in {"possession", "pass_accuracy"} and 0 < value <= 1:
+                value *= 100
+            if value < 0:
+                return
+            if value > limit and matches and matches >= 3 and value / matches <= limit:
+                value = value / matches
+                score -= 0.2
+            if value > limit:
+                return
+        key = (metric, field)
+        if key not in best or score > best[key][0]:
+            best[key] = (score, round(value, 3))
+
+    def venue_score(path):
+        parts = set(re.split(r"[^a-z]+", str(path).lower()))
+        opposite = "away" if venue == "home" else "home"
+        if venue in parts:
+            return 3.0
+        if opposite in parts:
+            return 0.0
+        if parts & {"overall", "all", "season", "total"}:
+            return 2.0
+        return 1.0
+
+    def add_metric_dict(metric, node, score):
+        if not isinstance(node, dict):
+            add(metric, "for", node, score)
+            return
+        for key, value in node.items():
+            nkey = _norm_stat_key(key)
+            if nkey in {"for", "scored", "won", "value", "average", "avg", "pergame", "mean"}:
+                add(metric, "for", value, score)
+            elif nkey in {"against", "conceded", "allowed"}:
+                add(metric, "against", value, score)
+            elif nkey in {"total", "overall"}:
+                add(metric, "total", value, score)
+            elif nkey == venue:
+                add(metric, "for", value, score + 1)
+            elif nkey in {"over25", "over2_5", "over"}:
+                add(metric, "over25", value, score)
+            elif nkey in {"btts", "bothteamsscore", "bothteamstoscore"}:
+                add(metric, "btts", value, score)
+            elif nkey in {"over95", "over9_5"}:
+                add(metric, "over95", value, score)
+            elif nkey in {"over45", "over4_5"}:
+                add(metric, "over45", value, score)
+            elif nkey in {"cleansheets", "clean", "cleansheet"}:
+                add(metric, "clean", value, score)
+            elif nkey in {"failedtoscore", "failed", "blank"}:
+                add(metric, "failed", value, score)
+
+    def walk(node, path=""):
+        if isinstance(node, dict):
+            score = venue_score(path)
+            if score <= 0:
+                return
+            label = None
+            for key in ("name", "type", "stat", "label", "metric", "title", "key"):
+                if isinstance(node.get(key), str):
+                    label = _STATSHUB_ALIASES.get(_norm_stat_key(node[key]))
+                    if label:
+                        break
+            if label:
+                add_metric_dict(label, node, score + 0.5)
+            for key, value in node.items():
+                nkey = _norm_stat_key(key)
+                new_path = path + "/" + str(key).lower()
+                metric, field = _statshub_metric_from_key(key)
+                if metric and isinstance(value, (int, float, str)):
+                    add(metric, field, value, venue_score(new_path))
+                elif metric and isinstance(value, dict):
+                    add_metric_dict(metric, value, venue_score(new_path))
+                elif nkey in {"over25", "over2_5"}:
+                    add("goals", "over25", value, score)
+                elif nkey in {"btts", "bothteamsscore", "bothteamstoscore"}:
+                    add("goals", "btts", value, score)
+                elif nkey in {"cornersover95", "over95corners"}:
+                    add("corners", "over95", value, score)
+                elif nkey in {"cardsover45", "over45cards"}:
+                    add("cards", "over45", value, score)
+                walk(value, new_path)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value, path)
+
+    for blob in blobs:
+        walk(blob)
+
+    plain = re.sub(r"<[^>]+>", " ", raw)
+    plain = re.sub(r"\s+", " ", html.unescape(plain))
+    goals_match = re.search(r"Overall\s*(\d+(?:\.\d+)?)\s*,\s*For\s*(\d+(?:\.\d+)?)\s*,\s*Against\s*(\d+(?:\.\d+)?)", plain, re.I)
+    if goals_match:
+        add("goals", "total", goals_match.group(1), 1.5)
+        add("goals", "for", goals_match.group(2), 1.5)
+        add("goals", "against", goals_match.group(3), 1.5)
+    for metric, cfg in STATSHUB_METRICS.items():
+        for alias in cfg["aliases"]:
+            pattern = re.escape(alias) + r"(?:\s+per\s+(?:game|match))?\s*(?:for\s*)?[:\-]?\s*(\d+(?:\.\d+)?)(?:\s*(?:against|conceded)\s*[:\-]?\s*(\d+(?:\.\d+)?))?"
+            found = re.search(pattern, plain, re.I)
+            if found:
+                add(metric, "for", found.group(1), 0.5)
+                if found.group(2):
+                    add(metric, "against", found.group(2), 0.5)
+                break
+
+    metrics = {}
+    for (metric, field), (_score, value) in best.items():
+        metrics.setdefault(metric, {})[field] = value
+    if "cards" not in metrics and "yellow_cards" in metrics:
+        yellow = metrics["yellow_cards"]
+        red = metrics.get("red_cards") or {}
+        cards = {}
+        for field in ("for", "against", "total"):
+            if yellow.get(field) is not None:
+                cards[field] = round(yellow[field] + (red.get(field) or 0), 3)
+        if cards:
+            metrics["cards"] = cards
+    for metric, values in metrics.items():
+        if metric not in {"possession", "pass_accuracy"} and values.get("for") is not None and values.get("against") is not None:
+            values["total"] = round(values["for"] + values["against"], 3)
+    if not metrics:
+        return None
+    return {"source": "StatsHub", "url": url, "team": team, "venue": venue, "n": matches,
+            "metrics": metrics, "available": sorted(metrics.keys())}
+
+async def _statshub_team_page(team):
+    for slug in _statshub_slug_variants(team):
+        url = "https://www.statshub.com/team/" + slug
+        text = await _cached_public("statshub-team:v21:" + slug, 6 * 3600, url, False, "https://www.statshub.com/")
+        if text:
+            return url, text, slug
+    return None, None, None
+
+async def statshub_team_stats(team, venue):
+    url, text, _slug = await _statshub_team_page(team)
+    if not text:
+        return None
+    return _statshub_parse_team_stats(text, team, venue, url)
+
+def _blend_stat(out, key, value, weight=0.35):
+    if value is None:
+        return
+    if out.get(key) is None:
+        out[key] = value
+    else:
+        try:
+            out[key] = round((1 - weight) * float(out[key]) + weight * float(value), 3)
+        except Exception:
+            pass
+
+def _merge_statshub_team(out, statshub):
+    result = dict(out or {})
+    if not statshub:
+        return result
+    result["statshub"] = statshub
+    result["statshub_n"] = statshub.get("n")
+    if not result.get("n") and statshub.get("n"):
+        result["n"] = statshub["n"]
+    metrics = statshub.get("metrics") or {}
+    mapping = {
+        "goals": [("for", "gf"), ("against", "ga"), ("total", "goals"), ("over25", "over25"), ("btts", "btts"), ("clean", "clean"), ("failed", "failed")],
+        "corners": [("for", "corners_for"), ("against", "corners_against"), ("total", "corners"), ("over95", "corners_over95")],
+        "cards": [("for", "cards_for"), ("against", "cards_against"), ("total", "cards"), ("over45", "cards_over45")],
+        "yellow_cards": [("for", "yellow_for"), ("against", "yellow_against"), ("total", "yellow_cards")],
+        "red_cards": [("for", "red_for"), ("against", "red_against"), ("total", "red_cards")],
+        "shots": [("for", "shots_for"), ("against", "shots_against"), ("total", "shots_total")],
+        "shots_on_target": [("for", "sot_for"), ("against", "sot_against"), ("total", "sot_total")],
+        "fouls": [("for", "fouls_for"), ("against", "fouls_against"), ("total", "fouls_total")],
+        "tackles": [("for", "tackles_for"), ("against", "tackles_against"), ("total", "tackles_total")],
+        "offsides": [("for", "offsides_for"), ("against", "offsides_against"), ("total", "offsides_total")],
+        "possession": [("for", "possession")],
+        "passes": [("for", "passes_for"), ("against", "passes_against"), ("total", "passes_total")],
+        "pass_accuracy": [("for", "pass_accuracy")],
+        "crosses": [("for", "crosses_for"), ("against", "crosses_against"), ("total", "crosses_total")],
+        "saves": [("for", "saves_for"), ("against", "saves_against"), ("total", "saves_total")],
+        "throw_ins": [("for", "throw_ins_for"), ("against", "throw_ins_against"), ("total", "throw_ins_total")],
+        "goal_kicks": [("for", "goal_kicks_for"), ("against", "goal_kicks_against"), ("total", "goal_kicks_total")],
+        "free_kicks": [("for", "free_kicks_for"), ("against", "free_kicks_against"), ("total", "free_kicks_total")],
+        "clearances": [("for", "clearances_for"), ("against", "clearances_against"), ("total", "clearances_total")],
+        "interceptions": [("for", "interceptions_for"), ("against", "interceptions_against"), ("total", "interceptions_total")],
+        "touches_opp_box": [("for", "touches_opp_box_for"), ("against", "touches_opp_box_against"), ("total", "touches_opp_box_total")],
+        "big_chances": [("for", "big_chances_for"), ("against", "big_chances_against"), ("total", "big_chances_total")],
+        "penalties": [("for", "penalties_for"), ("against", "penalties_against"), ("total", "penalties_total")],
+    }
+    for metric, fields in mapping.items():
+        values = metrics.get(metric) or {}
+        for field, key in fields:
+            _blend_stat(result, key, values.get(field))
+    goals = metrics.get("goals") or {}
+    _blend_stat(result, "gf_weighted", goals.get("for"))
+    _blend_stat(result, "ga_weighted", goals.get("against"))
+    xg = metrics.get("xg") or {}
+    if xg and (result.get("xg_for") is None or result.get("xg_source") not in {"Understat", "StatsHub"}):
+        if xg.get("for") is not None:
+            result["xg_for"] = xg["for"]
+        if xg.get("against") is not None:
+            result["xg_against"] = xg["against"]
+        result["xg_source"] = "StatsHub"
+        result["xg_n"] = statshub.get("n")
+    return result
+
+def _combined_statshub(home_out, away_out):
+    home_metrics = ((home_out or {}).get("statshub") or {}).get("metrics") or {}
+    away_metrics = ((away_out or {}).get("statshub") or {}).get("metrics") or {}
+    combined = {}
+    for metric in sorted(set(home_metrics) | set(away_metrics)):
+        home_values = home_metrics.get(metric) or {}
+        away_values = away_metrics.get(metric) or {}
+        item = {}
+        totals = [v for v in (home_values.get("total"), away_values.get("total")) if v is not None]
+        if totals:
+            item["total"] = round(sum(totals) / len(totals), 3)
+        elif all(home_values.get(k) is not None and away_values.get(k) is not None for k in ("for", "against")):
+            item["total"] = round((home_values["for"] + away_values["against"] + away_values["for"] + home_values["against"]) / 2, 3)
+        elif metric not in {"possession", "pass_accuracy"} and home_values.get("for") is not None and away_values.get("for") is not None:
+            item["total"] = round(home_values["for"] + away_values["for"], 3)
+        for rate in ("over25", "btts", "over95", "over45", "clean", "failed"):
+            values = [v for v in (home_values.get(rate), away_values.get(rate)) if v is not None]
+            if values:
+                item[rate] = round(sum(values) / len(values), 3)
+        if item:
+            combined[metric] = item
+    return combined
+
+def _statshub_parse_page(text, home, away):
+    raw = html.unescape(text or "").replace("\\/", "/").replace("\\u0026", "&").replace("&quot;", '"')
+    lower = raw.lower()
+    parsed = {"confirmed": False, "predicted": "predicted lineup" in lower or "predictedlineup" in lower,
+              "home": None, "away": None, "source": "StatsHub"}
+    details = {"home": [], "away": []}
+
+    def ensure_side(side):
+        if not parsed[side]:
+            parsed[side] = {"formation": None, "starters": 0, "substitutes": 0,
+                            "attackScore": None, "source": "StatsHub", "predicted": True}
+        return parsed[side]
+
+    def side_from_path(path):
+        if "home" in path:
+            return "home"
+        if "away" in path:
+            return "away"
+        return None
+
+    def walk(node, path=""):
+        if isinstance(node, dict):
+            lowered = {str(k).lower(): v for k, v in node.items()}
+            side = side_from_path(path)
+            for candidate in ("home", "away"):
+                formation = lowered.get(candidate + "formation") or lowered.get(candidate + "teamformation")
+                if formation:
+                    item = ensure_side(candidate)
+                    item["formation"] = formation
+                    item["attackScore"] = _formation_attack_score(formation)
+            if side and lowered.get("formation"):
+                item = ensure_side(side)
+                item["formation"] = lowered["formation"]
+                item["attackScore"] = _formation_attack_score(lowered["formation"])
+            if lowered.get("confirmed") is True and "lineup" in path:
+                parsed["confirmed"] = True
+                parsed["predicted"] = False
+            for key, value in node.items():
+                lk = str(key).lower()
+                new_path = path + "/" + lk
+                value_side = side_from_path(new_path) or side
+                if isinstance(value, list):
+                    if value_side and any(word in lk for word in ("predictedlineup", "lineup", "starters", "startingxi")):
+                        players = [p for p in value if isinstance(p, dict)]
+                        starters = [p for p in players if not p.get("substitute") and p.get("isStarter") is not False]
+                        item = ensure_side(value_side)
+                        item["starters"] = max(item["starters"], min(11, len(starters) if starters else len(players)))
+                        if "predicted" in lk:
+                            parsed["predicted"] = True
+                    if any(word in lk for word in ("missing", "injur", "suspend", "absent", "unavailable")):
+                        for entry in value:
+                            detail = _missing_detail(entry, "StatsHub")
+                            if detail and value_side:
+                                details[value_side].append(detail)
+                walk(value, new_path)
+        elif isinstance(node, list):
+            for entry in node:
+                walk(entry, path)
+
+    for blob in _statshub_json_blobs(raw):
+        walk(blob)
+
+    for side in ("home", "away"):
+        match = re.search(r'"' + side + r'(?:Team)?Formation"\s*:\s*"([3-5](?:-[1-5]){2,3})"', raw, re.I)
+        if match:
+            item = ensure_side(side)
+            item["formation"] = match.group(1)
+            item["attackScore"] = _formation_attack_score(match.group(1))
+    if not (parsed["home"] and parsed["home"].get("formation")) or not (parsed["away"] and parsed["away"].get("formation")):
+        formations = []
+        for marker in ("predicted lineup", "predictedlineup", "lineups", "lineup"):
+            pos = lower.find(marker)
+            if pos >= 0:
+                formations = re.findall(r"\b[3-5](?:-[1-5]){2,3}\b", raw[pos:pos + 6000])
+                if formations:
+                    break
+        unique = []
+        for formation in formations:
+            if formation not in unique:
+                unique.append(formation)
+        if len(unique) >= 2:
+            for side, formation in zip(("home", "away"), unique[:2]):
+                item = ensure_side(side)
+                if not item.get("formation"):
+                    item["formation"] = formation
+                    item["attackScore"] = _formation_attack_score(formation)
+    for side in ("home", "away"):
+        if parsed[side] and parsed[side].get("formation") and parsed[side]["starters"] < 11 and parsed["predicted"]:
+            parsed[side]["starters"] = 11
+        if parsed[side] and not parsed[side].get("formation") and parsed[side]["starters"] < 11:
+            parsed[side] = None
+
+    if not details["home"] and not details["away"]:
+        home_name, away_name = str(home).lower(), str(away).lower()
+        pattern = re.compile(r'"(?:name|playerName)"\s*:\s*"([^"]{3,60})"(.{0,350}?)"(?:status|reason|type|cause)"\s*:\s*"([^"]*(?:injur|missing|suspend|doubt|unavailable)[^"]*)"', re.I | re.S)
+        for match in pattern.finditer(raw):
+            before = lower[max(0, match.start() - 1500):match.start()]
+            side = "home" if before.rfind(home_name) > before.rfind(away_name) else "away"
+            if before.rfind(home_name) < 0 and before.rfind(away_name) < 0:
+                continue
+            details[side].append({"name": match.group(1), "reason": match.group(3),
+                                  "doubtful": "doubt" in match.group(3).lower(), "source": "StatsHub"})
+
+    result = {"lineups": None, "injuries": None, "sources": []}
+    if parsed["home"] or parsed["away"]:
+        parsed["confirmed"] = bool(parsed["confirmed"] and parsed["home"] and parsed["away"] and
+                                   parsed["home"]["starters"] >= 11 and parsed["away"]["starters"] >= 11)
+        parsed["predicted"] = not parsed["confirmed"]
+        result["lineups"] = parsed
+        result["sources"].append("alineaciones StatsHub" if parsed["confirmed"] else "alineación prevista StatsHub")
+    if details["home"] or details["away"]:
+        result["injuries"] = _injuries_from_details(details["home"], details["away"])
+        result["sources"].append("bajas StatsHub")
+    return result
+
+async def statshub_context(home, away, day):
+    fixture_url = None
+    for team in (home, away):
+        _url, text, _slug = await _statshub_team_page(team)
+        if text:
+            fixture_url = _statshub_fixture_link(text, home, away)
+            if fixture_url:
+                break
+    if not fixture_url:
+        return None
+    fixture_id = fixture_url.rstrip("/").split("/")[-1]
+    text = await _cached_public("statshub-fixture:v21:" + fixture_id, 1800, fixture_url, False, "https://www.statshub.com/")
+    if not text:
+        return None
+    result = _statshub_parse_page(text, home, away)
+    result["fixtureUrl"] = fixture_url
+    return result if result["lineups"] or result["injuries"] else None
+
 @app.get("/api/model-context")
 async def model_context(request: Request, league: str, home: str, away: str, date: str = ""):
     require_auth(request)
-    out = {"supported": False, "fixtureId": None, "referee": None, "refereeProfile": None,
-           "lineups": {"confirmed": False, "home": None, "away": None},
-           "injuries": {"home": 0, "away": 0, "homeNames": [], "awayNames": []},
+    out = {"supported": False, "fixtureId": None, "sofascoreEventId": None, "statshubFixtureUrl": None,
+           "referee": None, "refereeProfile": None,
+           "lineups": {"confirmed": False, "predicted": False, "home": None, "away": None, "source": None},
+           "injuries": _empty_injuries(),
            "predictions": None, "sources": []}
     day = str(date or "")[:10]
     if not day:
         day = datetime.datetime.now(ZoneInfo("Europe/Madrid")).strftime("%Y-%m-%d")
+    try:
+        sofa = await sofascore_context(home, away, day)
+        if sofa:
+            out["supported"] = True
+            out["sofascoreEventId"] = sofa.get("eventId")
+            out["referee"] = sofa.get("referee") or out["referee"]
+            _merge_lineups(out, sofa.get("lineups"))
+            _merge_injuries(out, sofa.get("injuries"))
+            for source in sofa.get("sources") or []:
+                _add_source(out, source)
+    except Exception:
+        pass
     fixture = None
     if KEYS.get("apiFootball"):
         try:
-            res = await cached_fetch("model-fixtures:v19:" + day, 6 * 3600, 0, "apiFootball",
+            res = await cached_fetch("model-fixtures:v21:" + day, 6 * 3600, 0, "apiFootball",
                 "https://v3.football.api-sports.io/fixtures",
                 {"x-apisports-key": KEYS["apiFootball"]}, {"date": day, "timezone": "Europe/Madrid"})
             rows = ((res.get("data") or {}).get("response") or [])
@@ -1000,7 +1727,7 @@ async def model_context(request: Request, league: str, home: str, away: str, dat
         away_team = teams.get("away") or {}
         out["supported"] = True
         out["fixtureId"] = fixture_info.get("id")
-        out["referee"] = fixture_info.get("referee")
+        out["referee"] = fixture_info.get("referee") or out["referee"]
         out["kickoff"] = fixture_info.get("date")
         out["sources"].append("API-Football")
         fixture_id = out["fixtureId"]
@@ -1012,49 +1739,48 @@ async def model_context(request: Request, league: str, home: str, away: str, dat
         now = datetime.datetime.now(datetime.timezone.utc)
         if fixture_id and kickoff and kickoff <= now + datetime.timedelta(hours=3):
             try:
-                res = await cached_fetch("model-lineups:v19:" + str(fixture_id), 600, 0, "apiFootball",
+                res = await cached_fetch("model-lineups:v21:" + str(fixture_id), 600, 0, "apiFootball",
                     "https://v3.football.api-sports.io/fixtures/lineups",
                     {"x-apisports-key": KEYS["apiFootball"]}, {"fixture": fixture_id})
                 rows = ((res.get("data") or {}).get("response") or [])
-                parsed = {"confirmed": False, "home": None, "away": None}
+                parsed = {"confirmed": False, "predicted": False, "home": None, "away": None, "source": "API-Football"}
                 for row in rows:
                     team = row.get("team") or {}
                     item = {"formation": row.get("formation"),
                             "starters": len(row.get("startXI") or []),
                             "substitutes": len(row.get("substitutes") or []),
-                            "attackScore": _formation_attack_score(row.get("formation"))}
+                            "attackScore": _formation_attack_score(row.get("formation")),
+                            "source": "API-Football", "predicted": False}
                     if team.get("id") == home_team.get("id") or _team_match_score(home, team.get("name") or "") >= 0.62:
                         parsed["home"] = item
                     elif team.get("id") == away_team.get("id") or _team_match_score(away, team.get("name") or "") >= 0.62:
                         parsed["away"] = item
                 parsed["confirmed"] = bool(parsed["home"] and parsed["away"] and parsed["home"]["starters"] >= 11 and parsed["away"]["starters"] >= 11)
-                out["lineups"] = parsed
+                _merge_lineups(out, parsed)
                 if parsed["confirmed"]:
-                    out["sources"].append("alineaciones")
+                    _add_source(out, "alineaciones API-Football")
             except Exception:
                 pass
         if fixture_id:
             try:
-                res = await cached_fetch("model-injuries:v19:" + str(fixture_id), 6 * 3600, 0, "apiFootball",
+                res = await cached_fetch("model-injuries:v21:" + str(fixture_id), 6 * 3600, 0, "apiFootball",
                     "https://v3.football.api-sports.io/injuries",
                     {"x-apisports-key": KEYS["apiFootball"]}, {"fixture": fixture_id})
                 rows = ((res.get("data") or {}).get("response") or [])
-                injuries = {"home": 0, "away": 0, "homeNames": [], "awayNames": []}
+                details = {"home": [], "away": []}
                 for row in rows:
                     team = row.get("team") or {}
                     player = row.get("player") or {}
-                    name = player.get("name") or ""
+                    reason_text = " ".join(str(player.get(k) or "") for k in ("reason", "type")).lower()
+                    detail = {"name": player.get("name") or "", "reason": player.get("reason") or player.get("type") or "",
+                              "doubtful": "question" in reason_text or "doubt" in reason_text, "source": "API-Football"}
                     if team.get("id") == home_team.get("id") or _team_match_score(home, team.get("name") or "") >= 0.62:
-                        injuries["home"] += 1
-                        if name and len(injuries["homeNames"]) < 5:
-                            injuries["homeNames"].append(name)
+                        details["home"].append(detail)
                     elif team.get("id") == away_team.get("id") or _team_match_score(away, team.get("name") or "") >= 0.62:
-                        injuries["away"] += 1
-                        if name and len(injuries["awayNames"]) < 5:
-                            injuries["awayNames"].append(name)
-                out["injuries"] = injuries
+                        details["away"].append(detail)
+                _merge_injuries(out, _injuries_from_details(details["home"], details["away"]))
                 if rows:
-                    out["sources"].append("bajas")
+                    _add_source(out, "bajas API-Football")
             except Exception:
                 pass
             try:
@@ -1072,9 +1798,22 @@ async def model_context(request: Request, league: str, home: str, away: str, dat
                         "underOver": pred.get("under_over"),
                         "advice": pred.get("advice"),
                     }
-                    out["sources"].append("predicción API-Football")
+                    _add_source(out, "predicción API-Football")
             except Exception:
                 pass
+    injuries_total = int((out.get("injuries") or {}).get("home") or 0) + int((out.get("injuries") or {}).get("away") or 0)
+    if not (out.get("lineups") or {}).get("confirmed") or injuries_total == 0:
+        try:
+            statshub = await statshub_context(home, away, day)
+            if statshub:
+                out["supported"] = True
+                out["statshubFixtureUrl"] = statshub.get("fixtureUrl")
+                _merge_lineups(out, statshub.get("lineups"))
+                _merge_injuries(out, statshub.get("injuries"))
+                for source in statshub.get("sources") or []:
+                    _add_source(out, source)
+        except Exception:
+            pass
     cfg = AUTO_STATS_LEAGUES.get(league) or {}
     if out.get("referee") and cfg.get("csv"):
         try:
@@ -1083,7 +1822,7 @@ async def model_context(request: Request, league: str, home: str, away: str, dat
             if profile:
                 out["refereeProfile"] = profile
                 out["supported"] = True
-                out["sources"].append("histórico árbitro")
+                _add_source(out, "histórico árbitro")
         except Exception:
             pass
     return {"source": "api" if out["supported"] else "none", "data": out}
@@ -1323,7 +2062,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 @media(max-width:640px){body{padding-left:10px;padding-right:10px}.hero{display:block;padding:20px}.hero .primary{width:100%;margin-top:8px}.kpi-grid{grid-template-columns:repeat(2,1fr)}.action-grid{grid-template-columns:1fr 1fr}.action{min-height:132px;padding:15px}.form-grid{grid-template-columns:1fr 1fr}.preset-row{grid-template-columns:1fr 1fr}.league-actions{grid-template-columns:1fr}.toggle-row{grid-template-columns:1fr}.market-row{grid-template-columns:1fr}.nextgoal{grid-template-columns:repeat(3,1fr)}.vs-grid{grid-template-columns:1fr}.vs{margin:0 auto}.stat-cards{grid-template-columns:1fr}.pick-controls{grid-template-columns:1fr 1fr}.fixture-card{grid-template-columns:58px 1fr auto;padding:12px}.teams{font-size:16px}.odds-box .price{font-size:21px}.screen-head{align-items:flex-start}.brand span{display:none}}
 @media(min-width:920px){body{padding-left:238px;padding-bottom:34px}.bottom-nav{display:none}.side-nav{display:flex;flex-direction:column;gap:7px;position:fixed;left:0;top:0;bottom:0;width:218px;padding:84px 16px 18px;background:#081426;border-right:1px solid #1c2f4f;z-index:20}.side-nav button{text-align:left;background:transparent;color:#9db0cf;padding:13px 14px}.side-nav button.active{background:#12325f;color:#fff}.topbar{margin-left:-224px;padding-left:18px;padding-right:18px}}
 </style></head><body>
-<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 19</div></header>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 21</div></header>
 <nav class="side-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
@@ -1335,7 +2074,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 </nav>
 <main>
 <section id="screen-inicio" class="screen active">
-<div class="hero"><div><p class="eyebrow">SIN 1X2 · MODELO FUERTE · CALIBRADA ≥65%</p><h1>Tus 3 mejores picks del día</h1><p>Busco value con probabilidad calibrada del 65% o más: mercado sin margen mezclado con modelo propio por mercado, xG, forma, alineaciones, bajas y árbitro. El 1X2 solo se usa como referencia para calcular probabilidades, nunca como pick.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar 3 picks de hoy</button></div>
+<div class="hero"><div><p class="eyebrow">SIN 1X2 · MODELO FUERTE · CALIBRADA ≥65%</p><h1>Tus 3 mejores picks del día</h1><p>Busco value con probabilidad calibrada del 65% o más: mercado sin margen mezclado con modelo propio por mercado, xG, forma, estadísticas StatsHub por mercado, alineaciones Sofascore/StatsHub, bajas y árbitro. El 1X2 solo se usa como referencia para calcular probabilidades, nunca como pick.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar 3 picks de hoy</button></div>
 <div id="dailyPicksHome"></div>
 <div class="kpi-grid">
 <div class="kpi green"><b id="homeGreen">0</b><span>Value en mercados</span></div>
@@ -1440,8 +2179,8 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="action-grid" style="margin-bottom:12px"><button class="action" onclick="showScreen('explorador')"><span class="icon">◉</span><b>Explorador</b><span>Forma, H2H y últimos partidos.</span></button><button class="action" onclick="showScreen('alarmas')"><span class="icon">⚑</span><b>Alarmas</b><span>Avisos cuando aparezca value.</span></button></div>
 <div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
 <div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100" onchange="setBank(this.value)"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
-<div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas principales. 2. Elige 6 partidos y, si no salen 3 picks con probabilidad calibrada del 65% o más, revisa hasta 10. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula modelo propio por mercado con forma ponderada, xG real en ligas top cuando responde o xG estimado por tiros, alineaciones confirmadas, bajas y árbitro con histórico si existe. 5. Mezcla mercado y modelo en una probabilidad calibrada y ordena solo picks sin 1X2 con calibrada ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
-<div class="panel"><details><summary>Ajustes y conexiones</summary><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 19: modelo fuerte con probabilidad propia calibrada por mercado, xG, alineaciones, bajas y árbitro. Mantiene picks calibrados ≥65%, control automático, cierre, CLV y rendimiento.</p></details></div>
+<div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas principales. 2. Elige 6 partidos y, si no salen 3 picks con probabilidad calibrada del 65% o más, revisa hasta 10. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula modelo propio por mercado con forma ponderada, xG real en ligas top cuando responde o xG estimado por tiros, estadísticas StatsHub de goles, córners, tarjetas, tiros y faltas, alineaciones confirmadas o previstas de Sofascore/StatsHub, bajas/dudosos y árbitro con histórico si existe. 5. Mezcla mercado y modelo en una probabilidad calibrada y ordena solo picks sin 1X2 con calibrada ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
+<div class="panel"><details><summary>Ajustes y conexiones</summary><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 21: StatsHub como fuente de estadísticas por mercado y registro extensible para mercados futuros, además de Sofascore/API-Football para alineaciones y bajas. Mantiene probabilidad calibrada, picks ≥65%, control automático, cierre, CLV y rendimiento.</p></details></div>
 </section>
 </main>
 <nav class="bottom-nav">
@@ -1716,7 +2455,7 @@ function probabilityHtml(ev,lines,ref,leagueKey,delayed){
     +row('Marcadores',scores.slice(0,3).map(x=>val(x.h+'-'+x.a,x.p)).join(''))
     +'</div><h3 style="margin-top:14px">NextGoal · probabilidad de gol</h3>'+nextGoal
     +scenario
-    +'<p class="detail-note">Probabilidad 1X2 sin margen de la casa de referencia. Al actualizar mercados, la V19 mezcla mercado con modelo propio por mercado: Dixon-Coles para goles, binomial negativa para córners/tarjetas, xG, alineaciones, bajas y árbitro.</p>'
+    +'<p class="detail-note">Probabilidad 1X2 sin margen de la casa de referencia. Al actualizar mercados, la V21 mezcla mercado con modelo propio por mercado: Dixon-Coles para goles, binomial negativa para córners/tarjetas, xG, alineaciones, bajas y árbitro.</p>'
     +realButton+'</div>';
 }
 const SPAIN_BOOKS=new Set(['sport888','betsson','williamhill','winamax_es','betclic_es']);
@@ -1798,13 +2537,15 @@ function buildStrongModel(item){
   let lh=geoBlend([{value:m.lh,weight:0.42},{value:formHome,weight:0.30},{value:xgHome,weight:xgWeight}])||m.lh;
   let la=geoBlend([{value:m.la,weight:0.42},{value:formAway,weight:0.30},{value:xgAway,weight:xgWeight}])||m.la;
   const lineups=ctx.lineups||{};
-  if(lineups.confirmed){
+  const lineupFactor=lineups.confirmed?1:(lineups.predicted?0.45:0);
+  if(lineupFactor){
     const hs=validNum(lineups.home&&lineups.home.attackScore),as=validNum(lineups.away&&lineups.away.attackScore);
-    if(hs!==null)lh*=1+(hs-0.5)*0.06;
-    if(as!==null)la*=1+(as-0.5)*0.06;
+    if(hs!==null)lh*=1+(hs-0.5)*0.06*lineupFactor;
+    if(as!==null)la*=1+(as-0.5)*0.06*lineupFactor;
   }
   const injuries=ctx.injuries||{home:0,away:0};
-  const injHome=clampNum(Number(injuries.home)||0,0,8),injAway=clampNum(Number(injuries.away)||0,0,8);
+  const injHome=clampNum((Number(injuries.home)||0)+0.5*(Number(injuries.homeDoubtful)||0),0,8);
+  const injAway=clampNum((Number(injuries.away)||0)+0.5*(Number(injuries.awayDoubtful)||0),0,8);
   lh*=1-Math.min(0.06,injHome*0.015)+Math.min(0.04,injAway*0.010);
   la*=1-Math.min(0.06,injAway*0.015)+Math.min(0.04,injHome*0.010);
   lh=clampNum(lh,0.15,3.8);la=clampNum(la,0.15,3.8);
@@ -1814,9 +2555,9 @@ function buildStrongModel(item){
   const teamCorners=(validNum(home.corners_for)!==null&&validNum(away.corners_against)!==null&&validNum(away.corners_for)!==null&&validNum(home.corners_against)!==null)
     ?(Number(home.corners_for)+Number(away.corners_against)+Number(away.corners_for)+Number(home.corners_against))/2:null;
   let cornersLambda=arithBlend([{value:m.cornersLambda,weight:0.35},{value:teamCorners,weight:0.65}])||m.cornersLambda;
-  if(lineups.confirmed){
+  if(lineupFactor){
     const attack=avgValid([lineups.home&&lineups.home.attackScore,lineups.away&&lineups.away.attackScore]);
-    if(attack!==null)cornersLambda*=1+(attack-0.5)*0.05;
+    if(attack!==null)cornersLambda*=1+(attack-0.5)*0.05*lineupFactor;
   }
   cornersLambda=clampNum(cornersLambda,6.5,15.5);
   const teamCards=(validNum(home.cards_for)!==null&&validNum(away.cards_for)!==null)?Number(home.cards_for)+Number(away.cards_for):validNum(combined.cards);
@@ -1832,17 +2573,32 @@ function buildStrongModel(item){
   let quality=0.35;
   if(stats&&(home.n||away.n))quality+=0.20;
   if(xgSource==='Understat')quality+=0.18;else if(xgSource)quality+=0.10;
+  if(home.statshub||away.statshub)quality+=0.06;
   if(refereeProfile&&refereeProfile.n>=5)quality+=0.12;
-  if(lineups.confirmed)quality+=0.10;
+  if(lineups.confirmed)quality+=0.10;else if(lineups.predicted)quality+=0.05;
   if(injHome||injAway)quality+=0.05;
   quality=clampNum(quality,0.25,1);
   const notes=[];
   if(xgHome!==null&&xgAway!==null)notes.push('xG '+(xgSource||'')+' '+xgHome.toFixed(2)+' - '+xgAway.toFixed(2));
   if(formHome!==null&&formAway!==null)notes.push('forma '+formHome.toFixed(2)+' - '+formAway.toFixed(2));
   if(ctx.referee)notes.push('árbitro '+ctx.referee+(refereeProfile?' · '+Number(refereeProfile.cards||0).toFixed(1)+' tarjetas/partido':' · sin histórico'));
-  if(lineups.confirmed)notes.push('alineaciones confirmadas '+(lineups.home.formation||'')+' vs '+(lineups.away.formation||''));
+  if(lineups.confirmed)notes.push('alineaciones confirmadas '+(lineups.source||'')+' '+(lineups.home.formation||'')+' vs '+(lineups.away.formation||''));
+  else if(lineups.predicted)notes.push('alineación prevista '+(lineups.source||'')+' '+((lineups.home&&lineups.home.formation)||'')+' vs '+((lineups.away&&lineups.away.formation)||''));
   else notes.push('alineaciones aún no confirmadas');
-  if(injHome||injAway)notes.push('bajas '+injHome+' - '+injAway);
+  if(injHome||injAway){
+    const homeNames=(injuries.homeNames||[]).slice(0,3).join(', ');
+    const awayNames=(injuries.awayNames||[]).slice(0,3).join(', ');
+    notes.push('bajas '+injHome+' - '+injAway+(homeNames||awayNames?': '+homeNames+(homeNames&&awayNames?' / ':'')+awayNames:''));
+  }
+  const sh=combined.statshub||{};
+  const shParts=[];
+  if(sh.corners&&sh.corners.total!==undefined)shParts.push('córners '+Number(sh.corners.total).toFixed(1));
+  if(sh.cards&&sh.cards.total!==undefined)shParts.push('tarjetas '+Number(sh.cards.total).toFixed(1));
+  if(sh.shots&&sh.shots.total!==undefined)shParts.push('tiros '+Number(sh.shots.total).toFixed(1));
+  if(sh.shots_on_target&&sh.shots_on_target.total!==undefined)shParts.push('a puerta '+Number(sh.shots_on_target.total).toFixed(1));
+  if(sh.fouls&&sh.fouls.total!==undefined)shParts.push('faltas '+Number(sh.fouls.total).toFixed(1));
+  if(shParts.length)notes.push('StatsHub '+shParts.join(' · '));
+  if(ctx.sources&&ctx.sources.length)notes.push('fuentes '+ctx.sources.join(', '));
   return {lh,la,total:lh+la,matrix,bttsShift,cornersLambda,cardsLambda,yellowLambda,redLambda,
     quality,xgHome,xgAway,xgSource,formHome,formAway,referee:ctx.referee||null,refereeProfile,
     lineups,injuries:{home:injHome,away:injAway},notes,marketLh:m.lh,marketLa:m.la};
@@ -1891,7 +2647,7 @@ function renderStrongModel(p){
   const model=p&&p.strongModel;
   if(!model)return '';
   const notes=(model.notes||[]).map(x=>'<span class="pick-tag">'+esc(x)+'</span>').join('');
-  return '<div class="auto-stats"><h4>Modelo fuerte V19 · calidad '+esc(modelQualityLabel(model.quality))+' ('+Math.round((model.quality||0)*100)+'%)</h4>'
+  return '<div class="auto-stats"><h4>Modelo fuerte V21 · calidad '+esc(modelQualityLabel(model.quality))+' ('+Math.round((model.quality||0)*100)+'%)</h4>'
     +'<div class="pick-meta">Mercado <b>'+pctFmt(p.fair,1)+'</b> · modelo propio <b>'+pctFmt(p.modelProb,1)+'</b> · calibrada <b>'+pctFmt(p.calibratedProb,1)+'</b></div>'
     +'<div class="pick-meta" style="margin-top:6px">Goles esperados modelo '+Number(model.lh).toFixed(2)+' - '+Number(model.la).toFixed(2)
     +' · córners '+Number(model.cornersLambda).toFixed(1)+' · tarjetas '+Number(model.cardsLambda).toFixed(1)+'</div>'
@@ -2276,14 +3032,25 @@ function autoSupport(p){
   }
   return 0;
 }
+function statshubTeamLine(x){
+  const m=x&&x.statshub&&x.statshub.metrics;
+  if(!m)return '';
+  const parts=[];
+  const add=(key,label,dec)=>{const v=m[key];if(v&&v.for!==undefined&&v.against!==undefined)parts.push(label+' '+Number(v.for).toFixed(dec)+'-'+Number(v.against).toFixed(dec));else if(v&&v.for!==undefined)parts.push(label+' '+Number(v.for).toFixed(dec));};
+  add('corners','córners',1);add('cards','tarjetas',1);add('shots','tiros',1);add('shots_on_target','a puerta',1);
+  add('fouls','faltas',1);add('tackles','tackles',1);add('offsides','fuera juego',1);add('crosses','centros',1);
+  add('saves','paradas',1);add('throw_ins','bandas',1);add('goal_kicks','meta',1);add('free_kicks','tiros libres',1);
+  return parts.length?'<br>StatsHub: '+esc(parts.join(' · ')):'';
+}
 function autoTeamLine(label,x){
-  if(!x||!x.n)return '<div class="auto-team"><b>'+esc(label)+'</b><div class="muted">Sin datos suficientes</div></div>';
+  if(!x||(!x.n&&!x.statshub))return '<div class="auto-team"><b>'+esc(label)+'</b><div class="muted">Sin datos suficientes</div></div>';
   return '<div class="auto-team"><b>'+esc(label)+'</b> · '+esc(x.form||'')+'<br>'
     +'Goles '+Number(x.gf||0).toFixed(2)+' a favor · '+Number(x.ga||0).toFixed(2)+' en contra<br>'
     +'Over 2.5 <b>'+pctFmt(x.over25)+'</b> · Ambos marcan <b>'+pctFmt(x.btts)+'</b>'
     +(x.xg_for!==null&&x.xg_for!==undefined?'<br>xG '+esc(x.xg_source||'')+' <b>'+Number(x.xg_for).toFixed(2)+'</b> a favor · <b>'+Number(x.xg_against||0).toFixed(2)+'</b> en contra':'')
     +(x.corners!==null&&x.corners!==undefined?'<br>Córners totales <b>'+Number(x.corners).toFixed(1)+'</b> · Tarjetas <b>'+Number(x.cards||0).toFixed(1)+'</b>':'')
-    +'<div class="muted">Últimos '+x.n+' en esta condición</div></div>';
+    +statshubTeamLine(x)
+    +'<div class="muted">'+(x.n?'Últimos '+x.n+' en esta condición':'StatsHub')+'</div></div>';
 }
 function renderAutoStats(stats,home,away){
   if(!stats)return '';
@@ -2295,6 +3062,10 @@ function renderAutoStats(stats,home,away){
     +'</div><div class="pick-meta" style="margin-top:9px">Combinado: Over 2.5 <b>'+pctFmt(c.over25)+'</b> · Ambos marcan <b>'+pctFmt(c.btts)+'</b>'
     +(c.corners!==null&&c.corners!==undefined?' · Córners <b>'+Number(c.corners).toFixed(1)+'</b>':'')
     +(c.cards!==null&&c.cards!==undefined?' · Tarjetas <b>'+Number(c.cards).toFixed(1)+'</b>':'')
+    +(c.shots!==null&&c.shots!==undefined?' · Tiros <b>'+Number(c.shots).toFixed(1)+'</b>':'')
+    +(c.shots_on_target!==null&&c.shots_on_target!==undefined?' · A puerta <b>'+Number(c.shots_on_target).toFixed(1)+'</b>':'')
+    +(c.fouls!==null&&c.fouls!==undefined?' · Faltas <b>'+Number(c.fouls).toFixed(1)+'</b>':'')
+    +(stats.sources&&stats.sources.length?'<br><span class="muted">Fuentes: '+esc(stats.sources.join(', '))+'</span>':'')
     +'</div></div>';
 }
 async function loadAutoStatsBox(box){
@@ -2360,7 +3131,7 @@ async function generateDailyPicks(auto=false){
   if(!analysed){renderDailyPicks(loadStoredDailyPicks());return;}
   const candidates=selectDailyCandidates(analysed,10);
   if(!candidates.length){
-    const data={version:19,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,picks:[]};
+    const data={version:21,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,picks:[]};
     localStorage.setItem('dailyPicksV12',JSON.stringify(data));renderDailyPicks(data);return;
   }
   const allPicks=[];let checked=0;
@@ -2380,7 +3151,7 @@ async function generateDailyPicks(auto=false){
   }
   lastMeta='3 picks sin 1X2 · calibrada ≥65% · '+checked+' partidos comprobados en todos los mercados';
   renderOdds(lastAnalysed,lastMeta);
-  const data={version:19,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,picks:selectTopDailyPicks(allPicks)};
+  const data={version:21,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,picks:selectTopDailyPicks(allPicks)};
   data.picks.forEach(p=>{if(p.strongModel)delete p.strongModel.matrix;});
   registerDailyPicks(data.picks);
   localStorage.setItem('dailyPicksV12',JSON.stringify(data));
@@ -2394,8 +3165,8 @@ function autoDailyOnOpen(){
   const today=madridDateKey(Date.now());
   const stored=loadStoredDailyPicks();
   if(stored&&stored.date===today&&stored.version===19)return;
-  if(localStorage.getItem('dailyAutoAttemptV19')===today)return;
-  localStorage.setItem('dailyAutoAttemptV19',today);
+  if(localStorage.getItem('dailyAutoAttemptV21')===today)return;
+  localStorage.setItem('dailyAutoAttemptV21',today);
   setTimeout(()=>generateDailyPicks(true),900);
 }
 function renderOdds(analysed,meta){
