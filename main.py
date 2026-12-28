@@ -141,8 +141,9 @@ async def status(request: Request, test: int = 0):
         if test and KEYS[provider]:
             url, headers, params, cost = tests[provider]
             try:
-                await fetch_json(provider, url, headers, params, cost)
-                item["test"] = "ok"
+                data = await fetch_json(provider, url, headers, params, cost)
+                item["test"] = api_errors(data) or "ok"
+                item["usage"] = usage_count(provider)
             except HTTPException as e:
                 item["test"] = e.detail
         out[provider] = item
@@ -151,53 +152,60 @@ async def status(request: Request, test: int = 0):
 @app.get("/api/fixtures")
 async def fixtures(request: Request, date: str = "", force: int = 0):
     require_auth(request)
-    if not date:
-        date = datetime.datetime.now(ZoneInfo("Europe/Madrid")).strftime("%Y-%m-%d")
-    cache_key = "fixtures:v2:" + date
+    start = datetime.date.fromisoformat(date) if date else datetime.datetime.now(ZoneInfo("Europe/Madrid")).date()
+    end = start + datetime.timedelta(days=6)
+    cache_key = "fixtures:v3:" + start.isoformat()
     if not force:
         hit = cache_get(cache_key, 6 * 3600)
         if hit:
             return hit
-    notice = ""
+    if KEYS["footballData"]:
+        try:
+            data = await fetch_json("footballData", "https://api.football-data.org/v4/matches",
+                {"X-Auth-Token": KEYS["footballData"]}, {"dateFrom": start.isoformat(), "dateTo": end.isoformat()})
+            out = normalize_football_data(data, "Partidos de los próximos 7 días en las ligas gratuitas.")
+            cache_set(cache_key, out)
+            return {"source": "api", "age_seconds": 0, "data": out}
+        except HTTPException:
+            pass
     if KEYS["apiFootball"]:
         data = await fetch_json("apiFootball", "https://v3.football.api-sports.io/fixtures",
-            {"x-apisports-key": KEYS["apiFootball"]}, {"date": date, "timezone": "Europe/Madrid"})
-        if data.get("response") and not api_errors(data):
+            {"x-apisports-key": KEYS["apiFootball"]}, {"date": start.isoformat(), "timezone": "Europe/Madrid"})
+        if not api_errors(data):
             cache_set(cache_key, data)
             return {"source": "api", "age_seconds": 0, "data": data}
-        notice = api_errors(data) or "API-Football no devolvió partidos para esta fecha."
-    if KEYS["footballData"]:
-        data = await fetch_json("footballData", "https://api.football-data.org/v4/matches",
-            {"X-Auth-Token": KEYS["footballData"]}, {"dateFrom": date, "dateTo": date})
-        out = normalize_football_data(data, notice)
-        cache_set(cache_key, out)
+        out = {"response": [], "notice": api_errors(data), "errors": {}}
         return {"source": "api", "age_seconds": 0, "data": out}
-    out = {"response": [], "errors": {"plan": notice or "Falta una clave para partidos actuales."}}
+    out = {"response": [], "errors": {"plan": "Falta una clave para partidos actuales."}}
     return {"source": "api", "age_seconds": 0, "data": out}
 
 @app.get("/api/live")
 async def live(request: Request, force: int = 0):
     require_auth(request)
-    cache_key = "live:v2"
+    cache_key = "live:v3"
     if not force:
         hit = cache_get(cache_key, 300)
         if hit:
             return hit
-    notice = ""
+    if KEYS["footballData"]:
+        try:
+            data = await fetch_json("footballData", "https://api.football-data.org/v4/matches",
+                {"X-Auth-Token": KEYS["footballData"]}, {"status": "LIVE"})
+            out = normalize_football_data(data, "Directo de la fuente gratuita. Puede ir con algo de retraso.")
+            if out["response"]:
+                cache_set(cache_key, out)
+                return {"source": "api", "age_seconds": 0, "data": out}
+        except HTTPException:
+            pass
     if KEYS["apiFootball"]:
         data = await fetch_json("apiFootball", "https://v3.football.api-sports.io/fixtures",
             {"x-apisports-key": KEYS["apiFootball"]}, {"live": "all", "timezone": "Europe/Madrid"})
-        if data.get("response") and not api_errors(data):
+        if not api_errors(data):
             cache_set(cache_key, data)
             return {"source": "api", "age_seconds": 0, "data": data}
-        notice = api_errors(data)
-    if KEYS["footballData"]:
-        data = await fetch_json("footballData", "https://api.football-data.org/v4/matches",
-            {"X-Auth-Token": KEYS["footballData"]}, {"status": "LIVE"})
-        out = normalize_football_data(data, notice)
-        cache_set(cache_key, out)
+        out = {"response": [], "notice": api_errors(data), "errors": {}}
         return {"source": "api", "age_seconds": 0, "data": out}
-    out = {"response": [], "errors": {"plan": notice or "Falta una clave para directo actual."}}
+    out = {"response": [], "response_note": "", "notice": "Ahora mismo no hay partidos en directo en las ligas gratuitas.", "errors": {}}
     return {"source": "api", "age_seconds": 0, "data": out}
 
 @app.get("/api/predictions")
@@ -212,9 +220,9 @@ async def odds(request: Request, league: str = "soccer_spain_la_liga", force: in
     require_auth(request)
     if league not in LEAGUES:
         raise HTTPException(status_code=400, detail="Liga no permitida")
-    return await cached_fetch("odds:" + league, 12 * 3600, force, "oddsApi",
+    return await cached_fetch("odds:v3:" + league, 12 * 3600, force, "oddsApi",
         "https://api.the-odds-api.com/v4/sports/" + league + "/odds",
-        {}, {"apiKey": KEYS["oddsApi"], "regions": "eu", "markets": "h2h,totals", "oddsFormat": "decimal"}, cost=2)
+        {}, {"apiKey": KEYS["oddsApi"], "regions": "eu", "markets": "h2h", "oddsFormat": "decimal"}, cost=1)
 
 @app.get("/api/standings")
 async def standings(request: Request, code: str = "PD", force: int = 0):
@@ -268,7 +276,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:7px;borde
 <div class="card"><h2>Conexiones</h2><div id="status">Cargando…</div>
 <button onclick="loadStatus(1)">Probar claves</button></div>
 <div class="card"><h2>Partidos y directo</h2>
-<button onclick="loadFixtures()">Partidos de hoy</button>
+<button onclick="loadFixtures()">Próximos partidos</button>
 <button onclick="loadLive()">Directo</button>
 <label><input type="checkbox" id="autoLive"> Auto directo cada 5 min</label>
 <div id="fixtures"></div></div>
@@ -315,9 +323,10 @@ function renderFixtures(res,el){
   const notice=res.data.notice||'';
   const rows=(res.data.response||[]).slice(0,120).map(x=>{
     const f=x.fixture||{},t=x.teams||{},g=x.goals||{},l=x.league||{};
-    return '<tr><td>'+esc(l.name)+'</td><td>'+esc(t.home?.name)+' - '+esc(t.away?.name)+'</td><td>'+esc(g.home??'-')+'-'+esc(g.away??'-')+'</td><td>'+esc(f.status?.short)+' '+esc(f.status?.elapsed??'')+'</td><td>'+esc(f.id)+'</td></tr>';
+    const when=f.date?new Date(f.date).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+    return '<tr><td>'+esc(when)+'</td><td>'+esc(l.name)+'</td><td>'+esc(t.home?.name)+' - '+esc(t.away?.name)+'</td><td>'+esc(g.home??'-')+'-'+esc(g.away??'-')+'</td><td>'+esc(f.status?.short)+' '+esc(f.status?.elapsed??'')+'</td><td>'+esc(f.id)+'</td></tr>';
   }).join('');
-  el.innerHTML='<p class="muted">Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s</p>'+(errs?'<p class="bad">'+esc(errs)+'</p>':'')+(notice?'<p class="muted">'+esc(notice)+'</p>':'')+'<table><tr><th>Liga</th><th>Partido</th><th>Marcador</th><th>Estado</th><th>ID</th></tr>'+rows+'</table>';
+  el.innerHTML='<p class="muted">Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s</p>'+(errs?'<p class="bad">'+esc(errs)+'</p>':'')+(notice?'<p class="muted">'+esc(notice)+'</p>':'')+'<table><tr><th>Fecha</th><th>Liga</th><th>Partido</th><th>Marcador</th><th>Estado</th><th>ID</th></tr>'+rows+'</table>';
 }
 async function loadFixtures(){const el=document.getElementById('fixtures');el.textContent='Cargando…';try{renderFixtures(await api('/api/fixtures'),el);}catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}}
 async function loadLive(){const el=document.getElementById('fixtures');el.textContent='Cargando…';try{renderFixtures(await api('/api/live'),el);}catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}}
@@ -325,15 +334,38 @@ async function loadOdds(){
   const el=document.getElementById('odds');el.textContent='Cargando…';
   try{
     const res=await api('/api/odds?league='+document.getElementById('league').value);
-    const rows=(res.data||[]).map(ev=>{
-      const best={};
-      (ev.bookmakers||[]).forEach(b=>(b.markets||[]).filter(m=>m.key==='h2h').forEach(m=>(m.outcomes||[]).forEach(o=>{
-        if(!best[o.name]||o.price>best[o.name].price) best[o.name]={price:o.price,book:b.title};
-      })));
-      const txt=Object.entries(best).map(([n,v])=>esc(n)+': <b>'+v.price+'</b> ('+esc(v.book)+')').join(' · ');
-      return '<tr><td>'+esc(ev.home_team)+' - '+esc(ev.away_team)+'</td><td>'+txt+'</td></tr>';
+    const analysed=(res.data||[]).map(ev=>{
+      const best={}; const books=[];
+      (ev.bookmakers||[]).forEach(b=>{
+        const m=(b.markets||[]).find(x=>x.key==='h2h');
+        if(!m||!m.outcomes||m.outcomes.length<2) return;
+        const prices={};
+        m.outcomes.forEach(o=>{
+          prices[o.name]=o.price;
+          if(!best[o.name]||o.price>best[o.name].price) best[o.name]={price:o.price,book:b.title};
+        });
+        const over=Object.values(prices).reduce((a,p)=>a+1/p,0);
+        books.push({key:b.key,title:b.title,prices,over});
+      });
+      const ref=books.find(b=>b.key==='pinnacle')||books.find(b=>b.key==='betfair_ex_eu')||books.find(b=>b.key==='matchbook')||books.slice().sort((a,b)=>a.over-b.over)[0];
+      const lines=Object.entries(best).map(([name,v])=>{
+        let fair=null,edge=null;
+        if(ref&&ref.prices[name]){fair=(1/ref.prices[name])/ref.over;edge=fair*v.price-1;}
+        return {name,price:v.price,book:v.book,fair,edge};
+      }).sort((a,b)=>(b.edge??-9)-(a.edge??-9));
+      return {ev,lines,ref,maxEdge:Math.max(...lines.map(x=>x.edge??-9))};
+    }).sort((a,b)=>b.maxEdge-a.maxEdge);
+    const rows=analysed.map(({ev,lines,ref})=>{
+      const when=ev.commence_time?new Date(ev.commence_time).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+      const txt=lines.map(x=>{
+        const label=x.name==='Draw'?'Empate':x.name;
+        const edgeTxt=x.edge===null?'':' · justa '+(x.fair*100).toFixed(1)+'% · edge '+(x.edge>=0?'+':'')+(x.edge*100).toFixed(1)+'%';
+        const cls=x.edge>=0.03?'ok':(x.edge>=0.015?'':'muted');
+        return '<div class="'+cls+'">'+esc(label)+': <b>'+x.price+'</b> ('+esc(x.book)+')'+edgeTxt+(x.edge>=0.03?' · VALUE':'')+'</div>';
+      }).join('');
+      return '<tr><td>'+esc(when)+'<br><b>'+esc(ev.home_team)+' - '+esc(ev.away_team)+'</b>'+(ref?'<br><span class="muted">Referencia: '+esc(ref.title)+'</span>':'')+'</td><td>'+txt+'</td></tr>';
     }).join('');
-    el.innerHTML='<p class="muted">Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s</p><table>'+rows+'</table>';
+    el.innerHTML='<p class="muted">Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s · ordenado por mayor edge. Verde: edge de 3% o más.</p><table>'+rows+'</table>';
   }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
 }
 async function loadStandings(){
