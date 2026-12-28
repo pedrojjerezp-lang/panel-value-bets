@@ -481,53 +481,170 @@ async def sportmonks_fixtures(request: Request, date: str = "", force: int = 0):
 
 HTML = r"""
 <!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Panel Value Bets Suite</title>
+<title>Value Studio</title>
 <style>
-body{font-family:system-ui,sans-serif;background:#0b1220;color:#e8eefc;margin:0;padding:16px}
-h1{font-size:24px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
-.card{background:#131c30;border:1px solid #26365c;border-radius:14px;padding:14px;margin:12px 0}
-button,select,input{background:#1d2a47;color:#fff;border:1px solid #38507f;border-radius:9px;padding:9px;margin:4px}
-button{cursor:pointer;background:#2563eb;border:0}.ok{color:#4ade80}.warn{color:#fbbf24}.bad{color:#f87171}.muted{color:#9fb0d0}
-table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:7px;border-bottom:1px solid #26365c;text-align:left}details{margin-top:8px}summary{cursor:pointer;color:#93c5fd;font-weight:700}.prob{margin-top:8px;line-height:1.5}.prob .sec{margin-top:7px}
+*{box-sizing:border-box}html{scroll-behavior:smooth}body{font-family:Inter,system-ui,-apple-system,Segoe UI,sans-serif;background:#07111f;color:#eef4ff;margin:0;padding:0 14px 92px}
+button,select,input{font:inherit}button{cursor:pointer;border:0;border-radius:11px;padding:11px 14px;background:#1b2c47;color:#eef4ff;font-weight:700}button:active{transform:scale(.98)}
+input,select{width:100%;background:#0b1930;color:#fff;border:1px solid #2b4166;border-radius:11px;padding:11px 12px;outline:none}input:focus,select:focus{border-color:#22c55e}
+.primary{background:#16a34a;color:#fff;box-shadow:0 8px 24px rgba(22,163,74,.25)}.ghost{background:#13243f;border:1px solid #2b4166}.danger{background:#3b1d2a;color:#fda4af}
+.topbar{position:sticky;top:0;z-index:30;display:flex;align-items:center;justify-content:space-between;gap:12px;padding:13px 2px;background:rgba(7,17,31,.94);backdrop-filter:blur(12px);border-bottom:1px solid #1c2f4f}
+.brand{display:flex;align-items:center;gap:10px}.logo{width:40px;height:40px;border-radius:12px;background:linear-gradient(135deg,#22c55e,#0ea5e9);display:grid;place-items:center;font-weight:900;color:#04111f}.brand b{font-size:19px;display:block;line-height:1}.brand span{font-size:12px;color:#93a7c7}.version{font-size:12px;color:#86efac;background:#0d2b1d;border:1px solid #166534;padding:6px 9px;border-radius:999px}
+main{max-width:1120px;margin:0 auto}.screen{display:none;padding-top:18px}.screen.active{display:block}
+.hero{display:flex;justify-content:space-between;align-items:center;gap:18px;background:radial-gradient(circle at 85% 10%,rgba(34,197,94,.28),transparent 34%),linear-gradient(135deg,#10233f,#0b1930);border:1px solid #24406b;border-radius:22px;padding:24px;margin-bottom:14px}
+.eyebrow{letter-spacing:.14em;font-size:11px;font-weight:900;color:#4ade80;margin:0 0 8px}h1{font-size:clamp(28px,6vw,46px);line-height:1.02;margin:0 0 10px}h2{font-size:28px;margin:0}h3{margin:0 0 10px}.muted{color:#9db0cf}.hero p{max-width:620px;color:#b8c7df;line-height:1.5}.hero .primary{white-space:nowrap;padding:15px 20px;font-size:16px}
+.kpi-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:12px 0}.kpi{background:#0e1d34;border:1px solid #22385e;border-radius:16px;padding:14px}.kpi b{font-size:26px;display:block}.kpi span{color:#93a7c7;font-size:13px}.kpi.green b{color:#4ade80}.kpi.amber b{color:#fbbf24}
+.action-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}.action{text-align:left;background:#0e1d34;border:1px solid #22385e;border-radius:18px;padding:18px;min-height:118px}.action:hover{border-color:#22c55e}.action .icon{font-size:24px;color:#4ade80;display:block;margin-bottom:10px}.action b{font-size:18px;display:block;margin-bottom:5px}.action span{color:#9db0cf;font-weight:500;line-height:1.35}
+.panel{background:#0e1d34;border:1px solid #22385e;border-radius:18px;padding:16px;margin:12px 0}.screen-head{display:flex;align-items:center;justify-content:space-between;gap:14px;margin-bottom:12px}.screen-head p{color:#9db0cf;margin:5px 0 0}
+.legend{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center}.dot{width:11px;height:11px;border-radius:50%;display:inline-block;margin-right:6px}.dot.g{background:#22c55e}.dot.a{background:#f59e0b}.dot.n{background:#64748b}
+.chip-row{display:flex;gap:8px;overflow-x:auto;padding:2px 0 10px;scrollbar-width:none}.chip{white-space:nowrap;background:#13243f;border:1px solid #2b4166;color:#cbd8ec}.chip.active{background:#14532d;border-color:#22c55e;color:#dcfce7}
+.scan-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:4px 0 12px}.scan-row>span{color:#9db0cf;font-weight:800}.segmented{display:flex;background:#081426;border:1px solid #22385e;border-radius:13px;padding:4px;gap:4px}.segmented button{background:transparent;color:#9db0cf;padding:9px 12px}.segmented button.active{background:#1d4ed8;color:#fff}
+.search-row{display:grid;grid-template-columns:1fr auto;gap:9px}.filter-panel{margin-top:14px;border-top:1px solid #22385e;padding-top:14px}.toggle-row{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}.toggle{display:flex;align-items:center;gap:9px;background:#0b1930;border:1px solid #2b4166;border-radius:12px;padding:11px;font-weight:800}.toggle input{width:auto;accent-color:#22c55e}
+.form-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.field label{display:block;color:#93a7c7;font-size:12px;font-weight:800;margin:0 0 5px}.preset-row{display:grid;grid-template-columns:1fr auto auto auto;gap:8px;margin-top:12px}
+details.league-picker{margin-top:14px;border-top:1px solid #22385e;padding-top:12px}summary{cursor:pointer;color:#93c5fd;font-weight:900}.league-actions{display:grid;grid-template-columns:1fr auto auto;gap:8px;margin-top:10px}
+.empty{text-align:center;padding:38px 18px;background:#0e1d34;border:1px dashed #2b4166;border-radius:18px;color:#9db0cf}.empty b{color:#fff;font-size:19px;display:block;margin-bottom:7px}.loading{padding:22px;text-align:center;color:#93c5fd;background:#0e1d34;border:1px solid #22385e;border-radius:16px}
+.summary-bar{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}.pill{background:#13243f;border:1px solid #2b4166;border-radius:999px;padding:7px 11px;font-size:13px;font-weight:800}.pill.green{color:#86efac;border-color:#166534;background:#0d2b1d}.pill.amber{color:#fcd34d;border-color:#92400e;background:#2b1d08}
+.match-card{background:#0e1d34;border:1px solid #22385e;border-radius:18px;padding:15px;margin:11px 0}.match-card.has-value{border-color:#166534;box-shadow:inset 4px 0 0 #22c55e}.match-card.has-review{box-shadow:inset 4px 0 0 #f59e0b}
+.match-top{display:flex;justify-content:space-between;gap:10px;align-items:center;color:#93a7c7;font-size:13px}.badge{font-size:12px;font-weight:900;border-radius:999px;padding:5px 9px;background:#1e293b;color:#cbd5e1}.badge.value{background:#14532d;color:#bbf7d0}.badge.review{background:#451a03;color:#fde68a}
+.teams{font-size:18px;font-weight:900;line-height:1.35;margin:10px 0 12px}.teams span{display:block}.odds-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}.odds-box{background:#13243f;border:1px solid #2b4166;border-radius:14px;padding:11px;text-align:center;position:relative}.odds-box.value{border-color:#22c55e;background:#0d2b1d}.odds-box.review{border-color:#f59e0b;background:#2b1d08}.odds-box .sel{font-size:12px;color:#93a7c7;font-weight:900;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.odds-box .price{font-size:24px;font-weight:950;margin:3px 0}.odds-box .prob{font-size:13px;color:#cbd8ec}.odds-box .edge{font-size:13px;font-weight:900}.edge.pos{color:#4ade80}.edge.neg{color:#94a3b8}.odds-box .book{font-size:11px;color:#7f93b5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}.save-mini{margin-top:8px;width:100%;padding:7px;background:#1e3a5f;font-size:12px}
+.match-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:12px;color:#9db0cf;font-size:13px}.market-strip{display:flex;flex-wrap:wrap;gap:6px}.market-strip span{background:#0b1930;border:1px solid #22385e;border-radius:999px;padding:5px 8px}.analyse-btn{background:#1d4ed8;white-space:nowrap}
+.match-detail{display:none;margin-top:14px;border-top:1px solid #22385e;padding-top:14px}.match-detail.open{display:block}.detail-note{color:#93a7c7;font-size:13px;line-height:1.45}.line-detail{background:#0b1930;border:1px solid #22385e;border-radius:12px;padding:10px;margin:8px 0;line-height:1.45}
+.prob{line-height:1.45}.market-table{display:grid;gap:8px}.market-row{display:grid;grid-template-columns:118px 1fr;gap:10px;background:#0b1930;border:1px solid #22385e;border-radius:13px;padding:11px}.market-row>b{color:#93c5fd}.market-row .vals{display:flex;flex-wrap:wrap;gap:6px}.val{background:#13243f;border-radius:9px;padding:5px 8px}.val b{color:#fff}.nextgoal{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}.ng{background:#13243f;border-radius:10px;padding:8px 4px;text-align:center}.ng span{display:block;color:#93a7c7;font-size:11px}.ng b{font-size:15px}
+.scenario{display:flex;flex-wrap:wrap;align-items:end;gap:8px;background:#0b1930;border:1px solid #22385e;border-radius:13px;padding:11px;margin-top:10px}.scenario label{color:#93a7c7;font-size:12px;font-weight:800}.scenario input{width:72px;margin-top:4px}.scenOut{flex-basis:100%;line-height:1.55}
+.fixture-card{display:grid;grid-template-columns:74px 1fr auto;gap:12px;align-items:center;background:#0e1d34;border:1px solid #22385e;border-radius:16px;padding:14px;margin:10px 0}.fixture-time{color:#93c5fd;font-weight:900}.fixture-teams{font-weight:900;line-height:1.4}.fixture-score{font-size:24px;font-weight:950;background:#13243f;border-radius:12px;padding:8px 12px;text-align:center}.fixture-meta{color:#93a7c7;font-size:13px}
+.vs-grid{display:grid;grid-template-columns:1fr auto 1fr;gap:10px;align-items:center}.vs{width:42px;height:42px;border-radius:50%;background:#14532d;color:#bbf7d0;display:grid;place-items:center;font-weight:950}.big-btn{width:100%;padding:15px;font-size:16px;margin-top:12px}
+.stat-cards{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}.stat-card{background:#0b1930;border:1px solid #22385e;border-radius:15px;padding:14px;line-height:1.55}.stat-card b{font-size:17px}
+.pick-card{background:#0b1930;border:1px solid #22385e;border-radius:15px;padding:14px;margin:10px 0}.pick-head{display:flex;justify-content:space-between;gap:10px}.pick-controls{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;margin-top:11px;align-items:end}.pick-controls label{color:#93a7c7;font-size:12px;font-weight:800}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;border-bottom:1px solid #22385e;text-align:left}.ok{color:#4ade80}.warn{color:#fbbf24}.bad{color:#f87171}
+.bottom-nav{position:fixed;left:0;right:0;bottom:0;z-index:40;display:grid;grid-template-columns:repeat(5,1fr);background:rgba(8,20,38,.97);border-top:1px solid #22385e;padding:7px 6px calc(7px + env(safe-area-inset-bottom))}.bottom-nav button{background:transparent;color:#8fa3c2;padding:7px 2px;font-size:12px;border-radius:11px}.bottom-nav button span{display:block;font-size:20px;line-height:1;margin-bottom:3px}.bottom-nav button.active{background:#12325f;color:#fff}
+.side-nav{display:none}
+@media(max-width:640px){body{padding-left:10px;padding-right:10px}.hero{display:block;padding:20px}.hero .primary{width:100%;margin-top:8px}.kpi-grid{grid-template-columns:repeat(2,1fr)}.action-grid{grid-template-columns:1fr 1fr}.action{min-height:132px;padding:15px}.form-grid{grid-template-columns:1fr 1fr}.preset-row{grid-template-columns:1fr 1fr}.league-actions{grid-template-columns:1fr}.toggle-row{grid-template-columns:1fr}.market-row{grid-template-columns:1fr}.nextgoal{grid-template-columns:repeat(3,1fr)}.vs-grid{grid-template-columns:1fr}.vs{margin:0 auto}.stat-cards{grid-template-columns:1fr}.pick-controls{grid-template-columns:1fr 1fr}.fixture-card{grid-template-columns:58px 1fr auto;padding:12px}.teams{font-size:16px}.odds-box .price{font-size:21px}.screen-head{align-items:flex-start}.brand span{display:none}}
+@media(min-width:920px){body{padding-left:238px;padding-bottom:34px}.bottom-nav{display:none}.side-nav{display:flex;flex-direction:column;gap:7px;position:fixed;left:0;top:0;bottom:0;width:218px;padding:84px 16px 18px;background:#081426;border-right:1px solid #1c2f4f;z-index:20}.side-nav button{text-align:left;background:transparent;color:#9db0cf;padding:13px 14px}.side-nav button.active{background:#12325f;color:#fff}.topbar{margin-left:-224px;padding-left:18px;padding-right:18px}}
 </style></head><body>
-<h1>Panel Value Bets Suite</h1>
-<p class="muted">Backend externo con caché y control de cuota para planes gratuitos. Versión 10 tipo suite: prepartido, explorador, directo, H2H, sistemas, alarmas y perfiles. 80 competiciones.</p>
-<div class="card"><button onclick="go('prepartido')">Prepartido</button><button onclick="go('explorador')">Explorador H2H</button><button onclick="go('directo')">Directo</button><button onclick="go('sistemas')">Sistemas</button><button onclick="go('alarmas')">Alarmas</button><button onclick="go('clasificacion')">Clasificación</button><button onclick="go('calculadora')">Calculadora</button></div>
-<div class="card" id="conexiones"><h2>Conexiones</h2><div id="status">Cargando…</div>
-<button onclick="loadStatus(1)">Probar claves</button></div>
-<div class="card" id="directo"><h2>Partidos y directo</h2>
-<button onclick="loadFixtures()">Próximos partidos</button>
-<button onclick="loadLive()">Directo</button>
-<label><input type="checkbox" id="autoLive"> Auto directo cada 5 min</label>
-<div><input id="liveSearch" placeholder="Buscar equipo o liga" oninput="if(lastFixtures)renderFixtures(lastFixtures,document.getElementById('fixtures'))"><input id="liveMinute" type="number" placeholder="Minuto mínimo" onchange="if(lastFixtures)renderFixtures(lastFixtures,document.getElementById('fixtures'))"><input id="liveScore" placeholder="Marcador ej. 0-0" onchange="if(lastFixtures)renderFixtures(lastFixtures,document.getElementById('fixtures'))"></div>
-<div id="fixtures"></div></div>
-<div class="card" id="prepartido"><h2>Prepartido y escáner value</h2>
-<select id="league"><optgroup label="España"><option value="soccer_spain_la_liga">LaLiga</option><option value="soccer_spain_segunda_division">Segunda</option><option value="soccer_spain_copa_del_rey">Copa del Rey</option></optgroup><optgroup label="Inglaterra"><option value="soccer_epl">Premier League</option><option value="soccer_efl_champ">Championship</option><option value="soccer_england_league1">League One</option><option value="soccer_england_league2">League Two</option><option value="soccer_fa_cup">FA Cup</option><option value="soccer_england_efl_cup">EFL Cup</option><option value="soccer_england_efl_trophy">EFL Trophy</option></optgroup><optgroup label="Italia"><option value="soccer_italy_serie_a">Serie A</option><option value="soccer_italy_serie_b">Serie B</option><option value="soccer_italy_coppa_italia">Coppa Italia</option></optgroup><optgroup label="Alemania"><option value="soccer_germany_bundesliga">Bundesliga</option><option value="soccer_germany_bundesliga2">Bundesliga 2</option><option value="soccer_germany_dfb_pokal">DFB Pokal</option><option value="soccer_germany_liga3">Liga 3 Alemania</option><option value="soccer_germany_bundesliga_women">Bundesliga femenina</option></optgroup><optgroup label="Francia"><option value="soccer_france_ligue_one">Ligue 1</option><option value="soccer_france_ligue_two">Ligue 2</option><option value="soccer_france_coupe_de_france">Copa de Francia</option></optgroup><optgroup label="Resto de Europa"><option value="soccer_netherlands_eredivisie">Eredivisie</option><option value="soccer_portugal_primeira_liga">Primeira Liga</option><option value="soccer_belgium_first_div">Bélgica</option><option value="soccer_spl">Escocia</option><option value="soccer_austria_bundesliga">Austria</option><option value="soccer_switzerland_superleague">Suiza</option><option value="soccer_turkey_super_league">Turquía</option><option value="soccer_greece_super_league">Grecia</option><option value="soccer_poland_ekstraklasa">Polonia</option><option value="soccer_denmark_superliga">Dinamarca</option><option value="soccer_norway_eliteserien">Noruega</option><option value="soccer_sweden_allsvenskan">Suecia</option><option value="soccer_sweden_superettan">Superettan Suecia</option><option value="soccer_finland_veikkausliiga">Finlandia</option><option value="soccer_league_of_ireland">Irlanda</option><option value="soccer_russia_premier_league">Rusia</option></optgroup><optgroup label="UEFA y selecciones Europa"><option value="soccer_uefa_champs_league">Champions League</option><option value="soccer_uefa_europa_league">Europa League</option><option value="soccer_uefa_europa_conference_league">Conference League</option><option value="soccer_uefa_nations_league">Nations League</option><option value="soccer_uefa_champs_league_qualification">Previa Champions</option><option value="soccer_uefa_champs_league_women">Champions femenina</option><option value="soccer_uefa_european_championship">Eurocopa</option><option value="soccer_uefa_euro_qualification">Clasificación Eurocopa</option><option value="soccer_fifa_world_cup_qualifiers_europe">Clasificación Mundial Europa</option></optgroup><optgroup label="Extra Europa (segunda fuente)"><option value="extra:chequia">Chequia extra</option><option value="extra:croacia">Croacia extra</option><option value="extra:serbia">Serbia extra</option><option value="extra:rumania">Rumanía extra</option><option value="extra:hungria">Hungría extra</option><option value="extra:eslovaquia">Eslovaquia extra</option><option value="extra:eslovenia">Eslovenia extra</option><option value="extra:bulgaria">Bulgaria extra</option><option value="extra:ucrania">Ucrania extra</option><option value="extra:israel">Israel extra</option><option value="extra:chipre">Chipre extra</option><option value="extra:islandia">Islandia extra</option><option value="extra:estonia">Estonia extra</option></optgroup><optgroup label="Resto del mundo"><option value="soccer_usa_mls">MLS</option><option value="soccer_mexico_ligamx">Liga MX</option><option value="soccer_brazil_campeonato">Brasil Serie A</option><option value="soccer_brazil_serie_b">Brasil Serie B</option><option value="soccer_argentina_primera_division">Argentina</option><option value="soccer_chile_campeonato">Chile</option><option value="soccer_conmebol_copa_libertadores">Libertadores</option><option value="soccer_conmebol_copa_sudamericana">Sudamericana</option><option value="soccer_japan_j_league">Japón</option><option value="soccer_korea_kleague1">Corea del Sur</option><option value="soccer_australia_aleague">Australia</option><option value="soccer_saudi_arabia_pro_league">Arabia Saudí</option><option value="soccer_china_superleague">China</option><option value="soccer_africa_cup_of_nations">Copa África</option><option value="soccer_fifa_world_cup">Mundial</option><option value="soccer_fifa_world_cup_qualifiers_south_america">Clasificación Mundial Sudamérica</option><option value="soccer_fifa_world_cup_womens">Mundial femenino</option><option value="soccer_fifa_club_world_cup">Mundial de Clubes</option><option value="soccer_concacaf_gold_cup">Copa Oro</option><option value="soccer_concacaf_leagues_cup">Leagues Cup</option><option value="soccer_conmebol_copa_america">Copa América</option></optgroup></select><button onclick="loadOdds()">Cargar liga</button><button onclick="loadOdds(1)">Actualizar liga</button><label><input type="checkbox" id="onlySpain" checked onchange="toggleSpain()"> Solo España/Betfair</label><label><input type="checkbox" id="showAll" onchange="toggleSpain()"> Todos los partidos</label>
-<div><button onclick="scanOdds('principales')">Escanear principales (12)</button><button onclick="scanOdds('europa')">Escanear Europa (59)</button><button onclick="scanOdds('todo')">Escanear todo (80)</button></div>
-<div><b>Filtros:</b> <input id="filterSearch" placeholder="Equipo o liga" oninput="toggleSpain()"><input id="filterMinEdge" type="number" step="0.5" placeholder="Edge mín %" onchange="toggleSpain()"><input id="filterMinProb" type="number" step="1" placeholder="Prob. mín %" onchange="toggleSpain()"><input id="filterMinOdds" type="number" step="0.01" placeholder="Cuota mín" onchange="toggleSpain()"><input id="filterMaxOdds" type="number" step="0.01" placeholder="Cuota máx" onchange="toggleSpain()"><select id="probMarket" onchange="toggleSpain()"><option value="">Mercado probabilidad</option><option value="home">Local</option><option value="draw">Empate</option><option value="away">Visitante</option><option value="over25">Over 2.5</option><option value="btts">Ambos marcan</option><option value="corners95">Córners Over 9.5</option><option value="cards45">Tarjetas Over 4.5</option></select><input id="probThreshold" type="number" step="1" placeholder="Prob. mercado mín %" onchange="toggleSpain()"><select id="sortBy" onchange="toggleSpain()"><option value="score">Orden: value</option><option value="time">Orden: hora</option><option value="edge">Orden: edge</option><option value="prob">Orden: probabilidad</option><option value="league">Orden: liga</option></select><button onclick="clearFilters()">Limpiar filtros</button></div>
-<div><b>Perfiles rápidos:</b> <button onclick="applyProfile('value')">Value España</button><button onclick="applyProfile('goles')">Goles</button><button onclick="applyProfile('btts')">Ambos marcan</button><button onclick="applyProfile('corners')">Córners</button><button onclick="applyProfile('tarjetas')">Tarjetas</button></div>
-<div><b>Presets:</b> <select id="presetSelect"></select><button onclick="loadPreset()">Cargar preset</button><button onclick="savePreset()">Guardar preset</button><button onclick="deletePreset()">Borrar preset</button></div>
-<p class="muted">Cada liga principal sin caché gasta 1 llamada, pero el escaneo salta las que están fuera de temporada. La caché dura 15 minutos. Las 13 extra comparten 1 llamada de la segunda fuente y en modo gratuito pueden ir unos 15 minutos tarde: salen en ámbar, nunca en verde. Para uso diario, escanea principales. En cada partido toca <b>Probabilidades mercados</b>. Marca <b>Todos los partidos</b> para ver también los que no tienen value.</p><div id="odds"></div></div>
-<div class="card" id="explorador"><h2>Explorador H2H y últimos partidos</h2>
-<p class="muted">Busca dos equipos. Usa la API de estadísticas con caché: normalmente 5 llamadas la primera vez y luego sale de caché. Sirve para forma, goles, Over 2.5, ambos marcan y enfrentamientos directos.</p>
-<input id="h2hHome" placeholder="Equipo local"><input id="h2hAway" placeholder="Equipo visitante"><button onclick="loadH2H()">Buscar H2H</button>
-<div id="h2hOut"></div></div>
-<div class="card" id="sistemas"><h2>Sistemas, registro y backtesting manual</h2>
-<p class="muted">Guarda picks desde el prepartido o importa un CSV. Calcula beneficio, yield y CLV si pones cuota de cierre. Se guarda en este móvil/navegador.</p>
-<div id="picksSummary"></div><div id="picksList"></div>
-<button onclick="exportPicks()">Exportar CSV</button><label>Importar CSV <input type="file" accept=".csv,text/csv" onchange="importPicks(this)"></label><button onclick="clearPicks()">Borrar registro</button></div>
-<div class="card" id="alarmas"><h2>Alarmas</h2>
-<p class="muted">Alarmas en esta página/navegador tras escanear. Para Telegram con la app cerrada hace falta bot y servidor siempre despierto.</p>
-<input id="alarmEdge" type="number" step="0.5" value="3" placeholder="Edge mín %"><input id="alarmProb" type="number" step="1" value="0" placeholder="Prob. mín %"><label><input type="checkbox" id="autoAlarms"> Comprobar tras escanear</label>
-<button onclick="enableNotifications()">Activar notificaciones</button><button onclick="checkAlarms(true)">Comprobar alarmas ahora</button><div id="alarmsOut"></div></div>
-<div class="card" id="clasificacion"><h2>Clasificación</h2>
-<select id="code"><option>PD</option><option>PL</option><option>SA</option><option>BL1</option><option>FL1</option><option>CL</option><option>DED</option><option>PPL</option><option>ELC</option><option>BSA</option></select>
-<button onclick="loadStandings()">Cargar</button><div id="standings"></div></div>
-<div class="card" id="calculadora"><h2>Calculadora value</h2>
-<input id="prob" type="number" step="0.1" placeholder="Prob. modelo %">
-<input id="price" type="number" step="0.01" placeholder="Cuota">
-<input id="bank" type="number" step="1" placeholder="Bank">
-<button onclick="calc()">Calcular</button><div id="calcOut"></div></div>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 11</div></header>
+<nav class="side-nav">
+<button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
+<button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
+<button data-nav="directo" onclick="showScreen('directo')">●&nbsp; Directo</button>
+<button data-nav="explorador" onclick="showScreen('explorador')">◉&nbsp; Explorador</button>
+<button data-nav="sistemas" onclick="showScreen('sistemas')">≡&nbsp; Sistemas</button>
+<button data-nav="alarmas" onclick="showScreen('alarmas')">⚑&nbsp; Alarmas</button>
+<button data-nav="mas" onclick="showScreen('mas')">☰&nbsp; Más</button>
+</nav>
+<main>
+<section id="screen-inicio" class="screen active">
+<div class="hero"><div><p class="eyebrow">CUPÓN · CUOTA REAL · VALUE</p><h1>Encuentra value sin perderte</h1><p>Empieza por el cupón prepartido. Verde significa value confirmado en España. Ámbar significa revisar la cuota antes de apostar.</p></div><button class="primary" onclick="startValue()">Buscar value hoy</button></div>
+<div class="kpi-grid">
+<div class="kpi green"><b id="homeGreen">0</b><span>Value verdes</span></div>
+<div class="kpi amber"><b id="homeWarn">0</b><span>Para revisar</span></div>
+<div class="kpi"><b id="homeMatches">0</b><span>Partidos analizados</span></div>
+<div class="kpi"><b id="homePicks">0</b><span>Picks guardados</span></div>
+</div>
+<div class="action-grid">
+<button class="action" onclick="showScreen('prepartido')"><span class="icon">▦</span><b>Prepartido</b><span>Cupón con 1X2, probabilidad real y value en 80 competiciones.</span></button>
+<button class="action" onclick="openLive()"><span class="icon">●</span><b>Directo</b><span>Partidos en juego, marcador, minuto y filtros rápidos.</span></button>
+<button class="action" onclick="showScreen('explorador')"><span class="icon">◉</span><b>Explorador</b><span>Forma de los equipos, H2H, goles y ambos marcan.</span></button>
+<button class="action" onclick="showScreen('sistemas')"><span class="icon">≡</span><b>Sistemas</b><span>Tus picks, beneficio, yield y cuota de cierre.</span></button>
+</div>
+<div class="panel legend"><b>Cómo se lee</b><span><i class="dot g"></i>Value probable</span><span><i class="dot a"></i>Revisar cuota</span><span><i class="dot n"></i>Sin value claro</span></div>
+</section>
+
+<section id="screen-prepartido" class="screen">
+<div class="screen-head"><div><h2>Prepartido</h2><p>Cupón de partidos con cuota, probabilidad y value.</p></div><button class="primary" onclick="scanSelected()">Buscar</button></div>
+<div class="panel">
+<div class="chip-row" id="profileChips">
+<button class="chip active" data-profile="value" onclick="applyProfile('value')">Value España</button>
+<button class="chip" data-profile="todos" onclick="applyProfile('todos')">Todos los partidos</button>
+<button class="chip" data-profile="goles" onclick="applyProfile('goles')">Goles</button>
+<button class="chip" data-profile="btts" onclick="applyProfile('btts')">Ambos marcan</button>
+<button class="chip" data-profile="corners" onclick="applyProfile('corners')">Córners</button>
+<button class="chip" data-profile="tarjetas" onclick="applyProfile('tarjetas')">Tarjetas</button>
+</div>
+<div class="scan-row"><span>Ligas</span><div class="segmented" id="scanSegmented">
+<button class="active" data-scan="principales" onclick="setScanGroup('principales')">Principales</button>
+<button data-scan="europa" onclick="setScanGroup('europa')">Europa</button>
+<button data-scan="todo" onclick="setScanGroup('todo')">Todo</button>
+</div></div>
+<div class="search-row"><input id="filterSearch" placeholder="Buscar equipo o liga" oninput="toggleSpain()"><button class="ghost" onclick="toggleFilters()">Filtros</button></div>
+<div id="filterPanel" class="filter-panel" hidden>
+<div class="toggle-row">
+<label class="toggle"><input type="checkbox" id="onlySpain" checked onchange="toggleSpain()"> Solo España / Betfair</label>
+<label class="toggle"><input type="checkbox" id="showAll" onchange="toggleSpain()"> Mostrar todos</label>
+</div>
+<div class="form-grid">
+<div class="field"><label>Value mínimo %</label><input id="filterMinEdge" type="number" step="0.5" placeholder="Ej. 3" onchange="toggleSpain()"></div>
+<div class="field"><label>Probabilidad mínima %</label><input id="filterMinProb" type="number" step="1" placeholder="Ej. 50" onchange="toggleSpain()"></div>
+<div class="field"><label>Ordenar por</label><select id="sortBy" onchange="toggleSpain()"><option value="score">Mejor value</option><option value="time">Hora</option><option value="edge">Mayor edge</option><option value="prob">Probabilidad</option><option value="league">Liga</option></select></div>
+<div class="field"><label>Cuota mínima</label><input id="filterMinOdds" type="number" step="0.01" placeholder="Ej. 1.50" onchange="toggleSpain()"></div>
+<div class="field"><label>Cuota máxima</label><input id="filterMaxOdds" type="number" step="0.01" placeholder="Ej. 3.00" onchange="toggleSpain()"></div>
+<div class="field"><label>Mercado</label><select id="probMarket" onchange="toggleSpain()"><option value="">Sin mercado</option><option value="home">Gana local</option><option value="draw">Empate</option><option value="away">Gana visitante</option><option value="over25">Over 2.5 goles</option><option value="btts">Ambos marcan</option><option value="corners95">Córners Over 9.5</option><option value="cards45">Tarjetas Over 4.5</option></select></div>
+<div class="field"><label>Prob. del mercado %</label><input id="probThreshold" type="number" step="1" placeholder="Ej. 55" onchange="toggleSpain()"></div>
+</div>
+<div class="preset-row"><select id="presetSelect"></select><button class="ghost" onclick="loadPreset()">Cargar</button><button class="ghost" onclick="savePreset()">Guardar</button><button class="ghost" onclick="clearFilters()">Limpiar</button></div>
+</div>
+<details class="league-picker"><summary>Buscar una liga concreta</summary><div class="league-actions"><select id="league"><optgroup label="España"><option value="soccer_spain_la_liga">LaLiga</option><option value="soccer_spain_segunda_division">Segunda</option><option value="soccer_spain_copa_del_rey">Copa del Rey</option></optgroup><optgroup label="Inglaterra"><option value="soccer_epl">Premier League</option><option value="soccer_efl_champ">Championship</option><option value="soccer_england_league1">League One</option><option value="soccer_england_league2">League Two</option><option value="soccer_fa_cup">FA Cup</option><option value="soccer_england_efl_cup">EFL Cup</option><option value="soccer_england_efl_trophy">EFL Trophy</option></optgroup><optgroup label="Italia"><option value="soccer_italy_serie_a">Serie A</option><option value="soccer_italy_serie_b">Serie B</option><option value="soccer_italy_coppa_italia">Coppa Italia</option></optgroup><optgroup label="Alemania"><option value="soccer_germany_bundesliga">Bundesliga</option><option value="soccer_germany_bundesliga2">Bundesliga 2</option><option value="soccer_germany_dfb_pokal">DFB Pokal</option><option value="soccer_germany_liga3">Liga 3 Alemania</option><option value="soccer_germany_bundesliga_women">Bundesliga femenina</option></optgroup><optgroup label="Francia"><option value="soccer_france_ligue_one">Ligue 1</option><option value="soccer_france_ligue_two">Ligue 2</option><option value="soccer_france_coupe_de_france">Copa de Francia</option></optgroup><optgroup label="Resto de Europa"><option value="soccer_netherlands_eredivisie">Eredivisie</option><option value="soccer_portugal_primeira_liga">Primeira Liga</option><option value="soccer_belgium_first_div">Bélgica</option><option value="soccer_spl">Escocia</option><option value="soccer_austria_bundesliga">Austria</option><option value="soccer_switzerland_superleague">Suiza</option><option value="soccer_turkey_super_league">Turquía</option><option value="soccer_greece_super_league">Grecia</option><option value="soccer_poland_ekstraklasa">Polonia</option><option value="soccer_denmark_superliga">Dinamarca</option><option value="soccer_norway_eliteserien">Noruega</option><option value="soccer_sweden_allsvenskan">Suecia</option><option value="soccer_sweden_superettan">Superettan Suecia</option><option value="soccer_finland_veikkausliiga">Finlandia</option><option value="soccer_league_of_ireland">Irlanda</option><option value="soccer_russia_premier_league">Rusia</option></optgroup><optgroup label="UEFA y selecciones Europa"><option value="soccer_uefa_champs_league">Champions League</option><option value="soccer_uefa_europa_league">Europa League</option><option value="soccer_uefa_europa_conference_league">Conference League</option><option value="soccer_uefa_nations_league">Nations League</option><option value="soccer_uefa_champs_league_qualification">Previa Champions</option><option value="soccer_uefa_champs_league_women">Champions femenina</option><option value="soccer_uefa_european_championship">Eurocopa</option><option value="soccer_uefa_euro_qualification">Clasificación Eurocopa</option><option value="soccer_fifa_world_cup_qualifiers_europe">Clasificación Mundial Europa</option></optgroup><optgroup label="Extra Europa (segunda fuente)"><option value="extra:chequia">Chequia extra</option><option value="extra:croacia">Croacia extra</option><option value="extra:serbia">Serbia extra</option><option value="extra:rumania">Rumanía extra</option><option value="extra:hungria">Hungría extra</option><option value="extra:eslovaquia">Eslovaquia extra</option><option value="extra:eslovenia">Eslovenia extra</option><option value="extra:bulgaria">Bulgaria extra</option><option value="extra:ucrania">Ucrania extra</option><option value="extra:israel">Israel extra</option><option value="extra:chipre">Chipre extra</option><option value="extra:islandia">Islandia extra</option><option value="extra:estonia">Estonia extra</option></optgroup><optgroup label="Resto del mundo"><option value="soccer_usa_mls">MLS</option><option value="soccer_mexico_ligamx">Liga MX</option><option value="soccer_brazil_campeonato">Brasil Serie A</option><option value="soccer_brazil_serie_b">Brasil Serie B</option><option value="soccer_argentina_primera_division">Argentina</option><option value="soccer_chile_campeonato">Chile</option><option value="soccer_conmebol_copa_libertadores">Libertadores</option><option value="soccer_conmebol_copa_sudamericana">Sudamericana</option><option value="soccer_japan_j_league">Japón</option><option value="soccer_korea_kleague1">Corea del Sur</option><option value="soccer_australia_aleague">Australia</option><option value="soccer_saudi_arabia_pro_league">Arabia Saudí</option><option value="soccer_china_superleague">China</option><option value="soccer_africa_cup_of_nations">Copa África</option><option value="soccer_fifa_world_cup">Mundial</option><option value="soccer_fifa_world_cup_qualifiers_south_america">Clasificación Mundial Sudamérica</option><option value="soccer_fifa_world_cup_womens">Mundial femenino</option><option value="soccer_fifa_club_world_cup">Mundial de Clubes</option><option value="soccer_concacaf_gold_cup">Copa Oro</option><option value="soccer_concacaf_leagues_cup">Leagues Cup</option><option value="soccer_conmebol_copa_america">Copa América</option></optgroup></select><button onclick="loadOdds()">Cargar liga</button><button class="ghost" onclick="loadOdds(1)">Actualizar</button></div></details>
+</div>
+<div id="odds"><div class="empty"><b>Todavía no has buscado</b>Pulsa Buscar para cargar el cupón de las ligas principales.<br><br><button class="primary" onclick="scanSelected()">Buscar value</button></div></div>
+</section>
+
+<section id="screen-directo" class="screen">
+<div class="screen-head"><div><h2>Directo</h2><p>Partidos en juego y próximos partidos.</p></div></div>
+<div class="panel">
+<div class="segmented" style="margin-bottom:12px"><button id="liveTab" class="active" onclick="openLive()">En directo</button><button id="fixturesTab" onclick="openFixtures()">Próximos</button></div>
+<div class="search-row"><input id="liveSearch" placeholder="Buscar equipo o liga" oninput="if(lastFixtures)renderFixtures(lastFixtures,document.getElementById('fixtures'))"><button class="ghost" onclick="document.getElementById('liveFilters').hidden=!document.getElementById('liveFilters').hidden">Filtros</button></div>
+<div id="liveFilters" hidden style="margin-top:12px"><div class="form-grid">
+<div class="field"><label>Minuto mínimo</label><input id="liveMinute" type="number" placeholder="Ej. 70" onchange="if(lastFixtures)renderFixtures(lastFixtures,document.getElementById('fixtures'))"></div>
+<div class="field"><label>Marcador</label><input id="liveScore" placeholder="Ej. 0-0" onchange="if(lastFixtures)renderFixtures(lastFixtures,document.getElementById('fixtures'))"></div>
+<label class="toggle"><input type="checkbox" id="autoLive"> Actualizar cada 5 min</label>
+</div></div>
+</div>
+<div id="fixtures"><div class="empty"><b>Directo sin cargar</b>Pulsa En directo para ver los partidos en juego.</div></div>
+</section>
+
+<section id="screen-explorador" class="screen">
+<div class="screen-head"><div><h2>Explorador</h2><p>Compara dos equipos antes de apostar.</p></div></div>
+<div class="panel">
+<div class="vs-grid"><input id="h2hHome" placeholder="Equipo local"><div class="vs">VS</div><input id="h2hAway" placeholder="Equipo visitante"></div>
+<button class="primary big-btn" onclick="loadH2H()">Analizar partido</button>
+<p class="muted">Verás últimos 10 partidos, goles, Over 2.5, ambos marcan y enfrentamientos directos.</p>
+<div id="h2hOut"></div>
+</div>
+</section>
+
+<section id="screen-sistemas" class="screen">
+<div class="screen-head"><div><h2>Sistemas</h2><p>Tus picks y resultados en este móvil.</p></div></div>
+<div class="panel"><div id="picksSummary"></div><div id="picksList"></div>
+<details class="league-picker"><summary>Importar o exportar</summary><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px"><button class="ghost" onclick="exportPicks()">Exportar CSV</button><label class="toggle">Importar CSV <input type="file" accept=".csv,text/csv" onchange="importPicks(this)"></label><button class="danger" onclick="clearPicks()">Borrar registro</button></div></details>
+</div>
+</section>
+
+<section id="screen-alarmas" class="screen">
+<div class="screen-head"><div><h2>Alarmas</h2><p>Avisos cuando aparezca value en el cupón.</p></div></div>
+<div class="panel">
+<div class="form-grid">
+<div class="field"><label>Value mínimo %</label><input id="alarmEdge" type="number" step="0.5" value="3"></div>
+<div class="field"><label>Probabilidad mínima %</label><input id="alarmProb" type="number" step="1" value="0"></div>
+<label class="toggle"><input type="checkbox" id="autoAlarms"> Avisar tras buscar</label>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px"><button class="primary" onclick="checkAlarms(true)">Comprobar ahora</button><button class="ghost" onclick="enableNotifications()">Activar notificaciones</button></div>
+<div id="alarmsOut" style="margin-top:14px"></div>
+</div>
+</section>
+
+<section id="screen-mas" class="screen">
+<div class="screen-head"><div><h2>Más</h2><p>Clasificación, calculadora y ajustes.</p></div></div>
+<div class="action-grid" style="margin-bottom:12px"><button class="action" onclick="showScreen('explorador')"><span class="icon">◉</span><b>Explorador</b><span>Forma, H2H y últimos partidos.</span></button><button class="action" onclick="showScreen('alarmas')"><span class="icon">⚑</span><b>Alarmas</b><span>Avisos cuando aparezca value.</span></button></div>
+<div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
+<div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
+<div class="panel"><details><summary>Ajustes y conexiones</summary><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 11: interfaz tipo suite, cupón prepartido y detalle por partido.</p></details></div>
+</section>
+</main>
+<nav class="bottom-nav">
+<button data-nav="inicio" class="active" onclick="showScreen('inicio')"><span>⌂</span>Inicio</button>
+<button data-nav="prepartido" onclick="showScreen('prepartido')"><span>▦</span>Prepartido</button>
+<button data-nav="directo" onclick="openLive()"><span>●</span>Directo</button>
+<button data-nav="sistemas" onclick="showScreen('sistemas')"><span>≡</span>Sistemas</button>
+<button data-nav="mas" onclick="showScreen('mas')"><span>☰</span>Más</button>
+</nav>
 <script>
 let timer=null;
 async function api(path){
@@ -570,10 +687,11 @@ function renderFixtures(res,el){
   const rows=filtered.slice(0,120).map(x=>{
     const f=x.fixture||{},t=x.teams||{},g=x.goals||{},l=x.league||{};
     const when=f.date?new Date(f.date).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
-    const detail=(f.id&&f.source!=='footballData')?'<button onclick="loadFixtureDetail('+f.id+')">Eventos/stats</button>':'';
-    return '<tr><td>'+esc(when)+'</td><td>'+esc(l.name)+'</td><td>'+esc(t.home?.name)+' - '+esc(t.away?.name)+'</td><td>'+esc(g.home??'-')+'-'+esc(g.away??'-')+'</td><td>'+esc(f.status?.short)+' '+esc(f.status?.elapsed??'')+'</td><td>'+detail+'</td></tr>';
+    const minute=f.status?.elapsed?f.status.elapsed+"'":esc(f.status?.short||'');
+    const detail=(f.id&&f.source!=='footballData')?'<button class="ghost" onclick="loadFixtureDetail('+f.id+')">Eventos y stats</button>':'';
+    return '<div class="fixture-card"><div class="fixture-time">'+esc(when)+'<div class="fixture-meta">'+esc(minute)+'</div></div><div><div class="fixture-teams">'+esc(t.home?.name)+'<br>'+esc(t.away?.name)+'</div><div class="fixture-meta">'+esc(l.name)+'</div>'+detail+'</div><div class="fixture-score">'+esc(g.home??'-')+'-'+esc(g.away??'-')+'</div></div>';
   }).join('');
-  el.innerHTML='<p class="muted">Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s · '+filtered.length+' partidos con filtros</p>'+(errs?'<p class="bad">'+esc(errs)+'</p>':'')+(notice?'<p class="muted">'+esc(notice)+'</p>':'')+'<table><tr><th>Fecha</th><th>Liga</th><th>Partido</th><th>Marcador</th><th>Estado</th><th>Detalle</th></tr>'+rows+'</table><div id="fixtureDetail"></div>';
+  el.innerHTML='<div class="summary-bar"><span class="pill">'+filtered.length+' partidos</span>'+(notice?'<span class="pill">'+esc(notice)+'</span>':'')+'</div>'+(errs?'<p class="bad">'+esc(errs)+'</p>':'')+(rows||'<div class="empty"><b>Sin partidos</b>Prueba a quitar filtros o carga próximos partidos.</div>')+'<div id="fixtureDetail"></div>';
 }
 async function loadFixtureDetail(id){
   const el=document.getElementById('fixtureDetail');el.textContent='Cargando eventos y estadísticas…';
@@ -592,8 +710,8 @@ async function loadFixtureDetail(id){
     el.innerHTML='<h3>Eventos</h3>'+(events||'<p class="muted">Sin eventos en la fuente.</p>')+'<h3>Estadísticas</h3>'+(statsHtml||'<p class="muted">Sin estadísticas en la fuente.</p>');
   }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
 }
-async function loadFixtures(){const el=document.getElementById('fixtures');el.textContent='Cargando…';try{renderFixtures(await api('/api/fixtures'),el);}catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}}
-async function loadLive(){const el=document.getElementById('fixtures');el.textContent='Cargando…';try{renderFixtures(await api('/api/live'),el);}catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}}
+async function loadFixtures(){const el=document.getElementById('fixtures');el.innerHTML='<div class="loading">Cargando próximos partidos…</div>';try{renderFixtures(await api('/api/fixtures'),el);}catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}}
+async function loadLive(){const el=document.getElementById('fixtures');el.innerHTML='<div class="loading">Cargando directo…</div>';try{renderFixtures(await api('/api/live'),el);}catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}}
 const SCAN_GROUPS={"principales": ["soccer_spain_la_liga", "soccer_spain_segunda_division", "soccer_epl", "soccer_italy_serie_a", "soccer_germany_bundesliga", "soccer_france_ligue_one", "soccer_netherlands_eredivisie", "soccer_portugal_primeira_liga", "soccer_uefa_champs_league", "soccer_uefa_europa_league", "soccer_uefa_europa_conference_league", "soccer_efl_champ"], "europa": ["soccer_spain_la_liga", "soccer_spain_segunda_division", "soccer_spain_copa_del_rey", "soccer_epl", "soccer_efl_champ", "soccer_england_league1", "soccer_england_league2", "soccer_fa_cup", "soccer_england_efl_cup", "soccer_england_efl_trophy", "soccer_italy_serie_a", "soccer_italy_serie_b", "soccer_italy_coppa_italia", "soccer_germany_bundesliga", "soccer_germany_bundesliga2", "soccer_germany_dfb_pokal", "soccer_germany_liga3", "soccer_germany_bundesliga_women", "soccer_france_ligue_one", "soccer_france_ligue_two", "soccer_france_coupe_de_france", "soccer_netherlands_eredivisie", "soccer_portugal_primeira_liga", "soccer_belgium_first_div", "soccer_spl", "soccer_austria_bundesliga", "soccer_switzerland_superleague", "soccer_turkey_super_league", "soccer_greece_super_league", "soccer_poland_ekstraklasa", "soccer_denmark_superliga", "soccer_norway_eliteserien", "soccer_sweden_allsvenskan", "soccer_sweden_superettan", "soccer_finland_veikkausliiga", "soccer_league_of_ireland", "soccer_russia_premier_league", "soccer_uefa_champs_league", "soccer_uefa_europa_league", "soccer_uefa_europa_conference_league", "soccer_uefa_nations_league", "soccer_uefa_champs_league_qualification", "soccer_uefa_champs_league_women", "soccer_uefa_european_championship", "soccer_uefa_euro_qualification", "soccer_fifa_world_cup_qualifiers_europe", "extra:chequia", "extra:croacia", "extra:serbia", "extra:rumania", "extra:hungria", "extra:eslovaquia", "extra:eslovenia", "extra:bulgaria", "extra:ucrania", "extra:israel", "extra:chipre", "extra:islandia", "extra:estonia"], "todo": ["soccer_spain_la_liga", "soccer_spain_segunda_division", "soccer_spain_copa_del_rey", "soccer_epl", "soccer_efl_champ", "soccer_england_league1", "soccer_england_league2", "soccer_fa_cup", "soccer_england_efl_cup", "soccer_england_efl_trophy", "soccer_italy_serie_a", "soccer_italy_serie_b", "soccer_italy_coppa_italia", "soccer_germany_bundesliga", "soccer_germany_bundesliga2", "soccer_germany_dfb_pokal", "soccer_germany_liga3", "soccer_germany_bundesliga_women", "soccer_france_ligue_one", "soccer_france_ligue_two", "soccer_france_coupe_de_france", "soccer_netherlands_eredivisie", "soccer_portugal_primeira_liga", "soccer_belgium_first_div", "soccer_spl", "soccer_austria_bundesliga", "soccer_switzerland_superleague", "soccer_turkey_super_league", "soccer_greece_super_league", "soccer_poland_ekstraklasa", "soccer_denmark_superliga", "soccer_norway_eliteserien", "soccer_sweden_allsvenskan", "soccer_sweden_superettan", "soccer_finland_veikkausliiga", "soccer_league_of_ireland", "soccer_russia_premier_league", "soccer_uefa_champs_league", "soccer_uefa_europa_league", "soccer_uefa_europa_conference_league", "soccer_uefa_nations_league", "soccer_uefa_champs_league_qualification", "soccer_uefa_champs_league_women", "soccer_uefa_european_championship", "soccer_uefa_euro_qualification", "soccer_fifa_world_cup_qualifiers_europe", "extra:chequia", "extra:croacia", "extra:serbia", "extra:rumania", "extra:hungria", "extra:eslovaquia", "extra:eslovenia", "extra:bulgaria", "extra:ucrania", "extra:israel", "extra:chipre", "extra:islandia", "extra:estonia", "soccer_usa_mls", "soccer_mexico_ligamx", "soccer_brazil_campeonato", "soccer_brazil_serie_b", "soccer_argentina_primera_division", "soccer_chile_campeonato", "soccer_conmebol_copa_libertadores", "soccer_conmebol_copa_sudamericana", "soccer_japan_j_league", "soccer_korea_kleague1", "soccer_australia_aleague", "soccer_saudi_arabia_pro_league", "soccer_china_superleague", "soccer_africa_cup_of_nations", "soccer_fifa_world_cup", "soccer_fifa_world_cup_qualifiers_south_america", "soccer_fifa_world_cup_womens", "soccer_fifa_club_world_cup", "soccer_concacaf_gold_cup", "soccer_concacaf_leagues_cup", "soccer_conmebol_copa_america"]};
 let lastAnalysed=null,lastMeta='';
 function leagueLabel(key){const o=document.querySelector('#league option[value="'+key+'"]');return o?o.textContent:key;}
@@ -751,7 +869,7 @@ function simulateScenario(btn){
 function probabilityHtml(ev,lines,ref,leagueKey,delayed){
   const fairOf=name=>{const x=(lines||[]).find(y=>y.name===name);return x?x.fair:null;};
   const pH=fairOf(ev.home_team),pD=fairOf('Draw'),pA=fairOf(ev.away_team);
-  if(pH===null||pD===null||pA===null)return '<details><summary>Probabilidades mercados</summary><div class="prob muted">Sin referencia suficiente para calcularlas.</div></details>';
+  if(pH===null||pD===null||pA===null)return '<div class="prob muted">Sin referencia suficiente para calcular mercados.</div>';
   const prior=leagueGoalPrior(leagueKey),fit=fitLambdas(pH,pD,pA,prior);
   const lh=fit.lh,la=fit.la,total=lh+la,diff=lh-la;
   const ph=poissonPmf(lh,10),pa=poissonPmf(la,10);
@@ -768,30 +886,32 @@ function probabilityHtml(ev,lines,ref,leagueKey,delayed){
       const p=ph[h]*pa[a],d=h-a+line;
       if(d>0)win+=p;else if(d===0)push+=p;
     }
-    return fmtPoint(line)+' <b>'+pctFmt(win)+'</b>'+(push>0.005?' (nulo '+pctFmt(push)+')':'');
-  }).join(' · ');
+    return '<span class="val">'+fmtPoint(line)+' <b>'+pctFmt(win)+'</b>'+(push>0.005?' nulo '+pctFmt(push):'')+'</span>';
+  }).join('');
   const cornersLambda=Math.max(8.2,Math.min(12.8,10.0+0.45*(total-prior)+0.35*Math.abs(diff)));
   const cardsLambda=Math.max(3.4,Math.min(5.8,4.25+0.30*Math.abs(diff)-0.10*(total-prior)));
-  const overTxt=(lambda,arr)=>arr.map(line=>'Over '+line+' <b>'+pctFmt(poissonOver(lambda,line))+'</b>').join(' · ');
+  const overTxt=(lambda,arr)=>arr.map(line=>'<span class="val">Over '+line+' <b>'+pctFmt(poissonOver(lambda,line))+'</b></span>').join('');
   const weights=[0.13,0.15,0.16,0.17,0.18,0.21],labels=['0-15','16-30','31-45','46-60','61-75','76-90'];
-  const nextGoal=weights.map((w,i)=>labels[i]+' <b>'+pctFmt(1-Math.exp(-total*w))+'</b>').join(' · ');
-  const scenario='<div class="sec"><b>Explorador de escenario:</b> minuto <input class="scenMinute" type="number" value="0" style="width:64px"> marcador <input class="scenHome" type="number" value="0" style="width:52px">-<input class="scenAway" type="number" value="0" style="width:52px"> <button onclick="simulateScenario(this)" data-lh="'+lh+'" data-la="'+la+'">Simular</button><div class="scenOut"></div></div>';
+  const nextGoal='<div class="nextgoal">'+weights.map((w,i)=>'<div class="ng"><span>'+labels[i]+'</span><b>'+pctFmt(1-Math.exp(-total*w))+'</b></div>').join('')+'</div>';
+  const scenario='<div class="scenario"><b>Simulador</b><label>Minuto<input class="scenMinute" type="number" value="0"></label><label>Local<input class="scenHome" type="number" value="0"></label><label>Visitante<input class="scenAway" type="number" value="0"></label><button onclick="simulateScenario(this)" data-lh="'+lh+'" data-la="'+la+'">Simular</button><div class="scenOut"></div></div>';
   const realButton=(!delayed&&leagueKey&&!leagueKey.startsWith('extra:')&&ev.id)
-    ? '<div class="sec"><button onclick="loadRealMarkets(this)" data-league="'+esc(leagueKey)+'" data-event="'+esc(ev.id)+'">Comprobar cuotas reales mercados (hasta 5 créditos)</button><div class="realMarkets"></div></div>'
-    : '<div class="sec muted">Mercados reales no disponibles en la segunda fuente.</div>';
-  return '<details><summary>Probabilidades mercados</summary><div class="prob">'
-    +'<div><b>1X2:</b> 1 <b>'+pctFmt(pH,1)+'</b> · X <b>'+pctFmt(pD,1)+'</b> · 2 <b>'+pctFmt(pA,1)+'</b></div>'
-    +'<div><b>Doble oportunidad:</b> 1X '+pctFmt(pH+pD)+' · 12 '+pctFmt(pH+pA)+' · X2 '+pctFmt(pD+pA)+'</div>'
-    +'<div><b>Goles:</b> esperados '+lh.toFixed(2)+' - '+la.toFixed(2)+' · '+overTxt(total,[0.5,1.5,2.5,3.5])+' · Under 2.5 <b>'+pctFmt(1-poissonOver(total,2.5))+'</b></div>'
-    +'<div><b>Ambos marcan:</b> Sí <b>'+pctFmt(btts)+'</b> · No <b>'+pctFmt(1-btts)+'</b></div>'
-    +'<div><b>Hándicap local:</b> '+handicap+'</div>'
-    +'<div><b>Córners est.:</b> media '+cornersLambda.toFixed(1)+' · '+overTxt(cornersLambda,[8.5,9.5,10.5,11.5])+'</div>'
-    +'<div><b>Tarjetas est.:</b> media '+cardsLambda.toFixed(1)+' · '+overTxt(cardsLambda,[2.5,3.5,4.5,5.5])+'</div>'
-    +'<div><b>Marcadores:</b> '+scores.slice(0,3).map(x=>x.h+'-'+x.a+' '+pctFmt(x.p,1)).join(' · ')+'</div>'
-    +'<div><b>NextGoal, gol en tramo:</b> '+nextGoal+'</div>'
+    ? '<div style="margin-top:12px"><button class="ghost" onclick="loadRealMarkets(this)" data-league="'+esc(leagueKey)+'" data-event="'+esc(ev.id)+'">Comprobar cuotas de goles, córners y tarjetas</button><div class="realMarkets"></div></div>'
+    : '<p class="detail-note">Cuotas de otros mercados no disponibles en esta fuente.</p>';
+  const row=(label,vals)=>'<div class="market-row"><b>'+label+'</b><div class="vals">'+vals+'</div></div>';
+  const val=(label,p)=>'<span class="val">'+label+' <b>'+pctFmt(p)+'</b></span>';
+  return '<div class="prob"><h3>Mercados</h3><div class="market-table">'
+    +row('1X2 real',val('1',pH)+val('X',pD)+val('2',pA))
+    +row('Doble oportunidad',val('1X',pH+pD)+val('12',pH+pA)+val('X2',pD+pA))
+    +row('Goles','<span class="val">Esperados <b>'+lh.toFixed(2)+' - '+la.toFixed(2)+'</b></span>'+overTxt(total,[0.5,1.5,2.5,3.5])+val('Under 2.5',1-poissonOver(total,2.5)))
+    +row('Ambos marcan',val('Sí',btts)+val('No',1-btts))
+    +row('Hándicap local',handicap)
+    +row('Córners','<span class="val">Media <b>'+cornersLambda.toFixed(1)+'</b></span>'+overTxt(cornersLambda,[8.5,9.5,10.5,11.5]))
+    +row('Tarjetas','<span class="val">Media <b>'+cardsLambda.toFixed(1)+'</b></span>'+overTxt(cardsLambda,[2.5,3.5,4.5,5.5]))
+    +row('Marcadores',scores.slice(0,3).map(x=>val(x.h+'-'+x.a,x.p)).join(''))
+    +'</div><h3 style="margin-top:14px">NextGoal · probabilidad de gol</h3>'+nextGoal
     +scenario
-    +'<div class="muted">1X2 justo de la referencia. Goles, ambos marcan y hándicap: modelo Poisson ajustado al 1X2. Córners y tarjetas: estimación orientativa, sin medias de equipos ni árbitro.</div>'
-    +realButton+'</div></details>';
+    +'<p class="detail-note">Probabilidad 1X2 sin margen de la casa de referencia. Goles, ambos marcan y hándicap con modelo Poisson. Córners y tarjetas son estimación orientativa.</p>'
+    +realButton+'</div>';
 }
 function renderRealMarkets(ev){
   if(!ev||!ev.bookmakers)return '<div class="warn">Sin datos de mercados para este partido.</div>';
@@ -892,46 +1012,86 @@ function renderOdds(analysed,meta){
     else if(sortBy==='league')ordered.sort((a,b)=>a.league.localeCompare(b.league));
     else ordered.sort((a,b)=>b.maxScore-a.maxScore);
     const visibleCount=ordered.flatMap(x=>x.lines).filter(isShown).length;
-    const rows=ordered.map(({ev,lines,ref,league,leagueKey,delayed})=>{
+    const rows=ordered.map(item=>{
+      const {ev,lines,ref,league,leagueKey,delayed}=item;
       const shown=lines.filter(isShown);
       if(!shown.length) return '';
-      const when=ev.commence_time?new Date(ev.commence_time).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
-      const txt=shown.map(x=>{
+      if(!item.model)item.model=modelMetrics(ev,lines,leagueKey);
+      const when=ev.commence_time?new Date(ev.commence_time).toLocaleString('es-ES',{weekday:'short',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+      const hasValue=shown.some(x=>x.cls==='ok'),hasReview=shown.some(x=>x.cls==='warn');
+      const bestEdge=Math.max(...shown.map(x=>x.headEdge??-9));
+      const badge=hasValue?'<span class="badge value">VALUE '+fmtEdge(bestEdge)+'</span>':hasReview?'<span class="badge review">REVISAR '+fmtEdge(bestEdge)+'</span>':bestEdge>=0.015?'<span class="badge">CERCA '+fmtEdge(bestEdge)+'</span>':'<span class="badge">SIN VALUE</span>';
+      const orderedLines=lines.slice().sort((a,b)=>{
+        const rank=x=>x.name===ev.home_team?0:x.name==='Draw'?1:x.name===ev.away_team?2:3;
+        return rank(a)-rank(b);
+      });
+      const pickButton=(x,label,cls)=>'<button class="'+cls+'" onclick="savePick(this)" data-match="'+esc(ev.home_team+' - '+ev.away_team)+'" data-league="'+esc(league)+'" data-selection="'+esc(label)+'" data-odds="'+x.head.price+'" data-book="'+esc(x.head.book)+'" data-fair="'+(x.fair??'')+'" data-edge="'+(x.headEdge??'')+'" data-date="'+esc(ev.commence_time||'')+'">Guardar pick</button>';
+      const oddsBoxes=orderedLines.map(x=>{
+        const short=x.name===ev.home_team?'1':x.name==='Draw'?'X':x.name===ev.away_team?'2':x.name;
         const label=x.name==='Draw'?'Empate':x.name;
-        const edgeTxt=x.fair===null?'':' · justa '+(x.fair*100).toFixed(1)+'% · edge '+fmtEdge(x.headEdge);
-        const statusTxt=x.status?' · '+x.status+(x.reason?': '+x.reason:''):'';
+        const boxCls=x.cls==='ok'?'value':x.cls==='warn'?'review':'';
+        const edgeCls=x.headEdge!==null&&x.headEdge>=0?'pos':'neg';
+        const save=(x.cls==='ok'||x.cls==='warn'||x.headEdge>=0.015)?pickButton(x,label,'save-mini'):'';
+        return '<div class="odds-box '+boxCls+'"><div class="sel">'+esc(short)+' · '+esc(label)+'</div><div class="price">'+x.head.price+'</div><div class="prob">Prob. real '+(x.fair===null?'—':(x.fair*100).toFixed(1)+'%')+'</div><div class="edge '+edgeCls+'">Value '+fmtEdge(x.headEdge)+'</div><div class="book">'+esc(x.head.book)+'</div>'+save+'</div>';
+      }).join('');
+      const detailLines=shown.map(x=>{
+        const label=x.name==='Draw'?'Empate':x.name;
         let generalTxt='';
         if(!onlySpain){
           generalTxt=x.v===x.head
-            ?(x.second?'2ª general: '+x.second.price+' ('+esc(x.second.book)+') · edge '+fmtEdge(x.secondEdge):'Sin segunda casa')
-            :'Mejor general: '+x.v.price+' ('+esc(x.v.book)+') · edge '+fmtEdge(x.edge)+(x.second?' · 2ª: '+x.second.price+' ('+esc(x.second.book)+') · edge '+fmtEdge(x.secondEdge):'');
+            ?(x.second?'Segunda casa: '+x.second.price+' ('+esc(x.second.book)+') · value '+fmtEdge(x.secondEdge):'Sin segunda casa')
+            :'Mejor general: '+x.v.price+' ('+esc(x.v.book)+') · value '+fmtEdge(x.edge)+(x.second?' · segunda: '+x.second.price+' ('+esc(x.second.book)+')':'');
         }
         let spainTxt='';
         if(!x.bestSpain) spainTxt='Sin casa española en el feed';
-        else if(x.head===x.bestSpain) spainTxt=x.secondSpain?'Confirmación España: '+x.secondSpain.price+' ('+esc(x.secondSpain.book)+') · edge '+fmtEdge(x.secondSpainEdge):'Sin segunda casa española en el feed';
-        else spainTxt='Mejor española: '+x.bestSpain.price+' ('+esc(x.bestSpain.book)+') · edge '+fmtEdge(x.spainEdge)+(x.secondSpain?' · 2ª española: '+x.secondSpain.price+' ('+esc(x.secondSpain.book)+') · edge '+fmtEdge(x.secondSpainEdge):'');
-        const betfairTxt=(x.betfair&&x.head!==x.betfair)?'Betfair EU: '+x.betfair.price+' · edge '+fmtEdge(x.betfairEdge)+' (comprobar .es)':'';
-        const refTxt=x.refPrice?'referencia: '+x.refPrice:'';
-        const commissionTxt=x.head.exchange?'edge tras comisión 2% aprox.':'';
-        const ageTxt=x.head.updated?'cuota hace '+Math.max(0,Math.round((Date.now()-x.head.updated)/60000))+' min':'';
-        const details=[generalTxt,spainTxt,betfairTxt,[refTxt,commissionTxt,ageTxt].filter(Boolean).join(' · ')].filter(Boolean).join('<br>');
-        const pickBtn=' <button onclick="savePick(this)" data-match="'+esc(ev.home_team+' - '+ev.away_team)+'" data-league="'+esc(league)+'" data-selection="'+esc(label)+'" data-odds="'+x.head.price+'" data-book="'+esc(x.head.book)+'" data-fair="'+(x.fair??'')+'" data-edge="'+(x.headEdge??'')+'" data-date="'+esc(ev.commence_time||'')+'">Guardar pick</button>';
-        return '<div class="'+x.cls+'">'+esc(label)+': <b>'+x.head.price+'</b> ('+esc(x.head.book)+')'+edgeTxt+statusTxt+pickBtn+'<br><span class="muted">'+details+'</span></div>';
+        else if(x.head===x.bestSpain) spainTxt=x.secondSpain?'Confirmación España: '+x.secondSpain.price+' ('+esc(x.secondSpain.book)+') · value '+fmtEdge(x.secondSpainEdge):'Sin segunda casa española en el feed';
+        else spainTxt='Mejor española: '+x.bestSpain.price+' ('+esc(x.bestSpain.book)+') · value '+fmtEdge(x.spainEdge)+(x.secondSpain?' · segunda española: '+x.secondSpain.price+' ('+esc(x.secondSpain.book)+')':'');
+        const betfairTxt=(x.betfair&&x.head!==x.betfair)?'Betfair: '+x.betfair.price+' · value '+fmtEdge(x.betfairEdge)+' · comprobar en Betfair.es':'';
+        const ageTxt=x.head.updated?'cuota de hace '+Math.max(0,Math.round((Date.now()-x.head.updated)/60000))+' min':'';
+        const details=[generalTxt,spainTxt,betfairTxt,ageTxt].filter(Boolean).join('<br>');
+        return '<div class="line-detail"><b>'+esc(label)+' · '+x.head.price+' ('+esc(x.head.book)+')</b>'+(x.status?' · <span class="'+x.cls+'">'+esc(x.status)+'</span>':'')+(x.reason?'<div class="warn">'+esc(x.reason)+'</div>':'')+'<div class="muted">'+details+'</div>'+pickButton(x,label,'ghost')+'</div>';
       }).join('');
-      return '<tr><td>'+esc(when)+'<br><span class="muted">'+esc(league)+'</span><br><b>'+esc(ev.home_team)+' - '+esc(ev.away_team)+'</b>'+(ref?'<br><span class="muted">Referencia: '+esc(ref.title)+'</span>':'')+'</td><td>'+txt+probabilityHtml(ev,lines,ref,leagueKey,delayed)+'</td></tr>';
+      const strip=item.model?'<div class="market-strip"><span>Over 2.5 <b>'+pctFmt(item.model.over25)+'</b></span><span>Ambos marcan <b>'+pctFmt(item.model.btts)+'</b></span><span>Córners 9.5 <b>'+pctFmt(item.model.corners95)+'</b></span><span>Tarjetas 4.5 <b>'+pctFmt(item.model.cards45)+'</b></span></div>':'<div class="market-strip"><span>Sin modelo de mercados</span></div>';
+      return '<article class="match-card '+(hasValue?'has-value':hasReview?'has-review':'')+'">'
+        +'<div class="match-top"><span>'+esc(when)+' · '+esc(league)+'</span>'+badge+'</div>'
+        +'<div class="teams"><span>'+esc(ev.home_team)+'</span><span>'+esc(ev.away_team)+'</span></div>'
+        +'<div class="odds-grid">'+oddsBoxes+'</div>'
+        +'<div class="match-foot">'+strip+'<button class="analyse-btn" onclick="toggleDetail(this)">Analizar</button></div>'
+        +'<div class="match-detail">'+detailLines+probabilityHtml(ev,lines,ref,leagueKey,delayed)+(ref?'<p class="detail-note">Probabilidad calculada desde '+esc(ref.title)+' sin margen. Comprueba siempre la cuota exacta en la casa española.</p>':'')+'</div>'
+        +'</article>';
     }).filter(Boolean).join('');
-    el.innerHTML='<p class="muted">'+esc(meta)+' · <b>Resumen: '+greenCount+' verdes · '+warnCount+' revisar · '+visibleCount+' filas visibles · '+ordered.length+'/'+analysed.length+' partidos</b>. Verde: edge 3-12% y otra casa española también 3% o más. Betfair sale ámbar porque el feed europeo puede no coincidir con la liquidez española. Comprueba siempre la cuota exacta en la casa .es.</p>'+(rows?'<table>'+rows+'</table>':'<p class="warn">Sin filas con los filtros actuales.</p>');
+    const homeGreen=document.getElementById('homeGreen'),homeWarn=document.getElementById('homeWarn'),homeMatches=document.getElementById('homeMatches');
+    if(homeGreen)homeGreen.textContent=greenCount;
+    if(homeWarn)homeWarn.textContent=warnCount;
+    if(homeMatches)homeMatches.textContent=analysed.length;
+    el.innerHTML='<div class="summary-bar"><span class="pill green">'+greenCount+' value verdes</span><span class="pill amber">'+warnCount+' para revisar</span><span class="pill">'+ordered.length+' partidos</span><span class="pill">'+esc(meta)+'</span></div>'
+      +(rows||'<div class="empty"><b>Sin partidos con este perfil</b>Prueba Todos los partidos o limpia los filtros.<br><br><button class="primary" onclick="applyProfile(\'todos\')">Ver todos</button> <button class="ghost" onclick="clearFilters()">Limpiar filtros</button></div>');
     if(document.getElementById('autoAlarms')?.checked)checkAlarms(false);
 }
 
-function go(id){document.getElementById(id)?.scrollIntoView({behavior:'smooth'});}
+let selectedScanGroup='principales';
+function showScreen(name){
+  document.querySelectorAll('.screen').forEach(el=>el.classList.toggle('active',el.id==='screen-'+name));
+  document.querySelectorAll('[data-nav]').forEach(el=>el.classList.toggle('active',el.dataset.nav===name||(name==='explorador'&&el.dataset.nav==='mas')||(name==='alarmas'&&el.dataset.nav==='mas')));
+  window.scrollTo({top:0,behavior:'smooth'});
+}
+function go(id){showScreen(['clasificacion','calculadora','conexiones'].includes(id)?'mas':id);}
+function setScanGroup(group){selectedScanGroup=group;document.querySelectorAll('#scanSegmented button').forEach(b=>b.classList.toggle('active',b.dataset.scan===group));}
+function scanSelected(){scanOdds(selectedScanGroup);}
+function startValue(){showScreen('prepartido');applyProfile('value');setScanGroup('principales');scanOdds('principales');}
+function toggleFilters(){const p=document.getElementById('filterPanel');p.hidden=!p.hidden;}
+function openLive(){showScreen('directo');document.getElementById('liveTab')?.classList.add('active');document.getElementById('fixturesTab')?.classList.remove('active');loadLive();}
+function openFixtures(){showScreen('directo');document.getElementById('fixturesTab')?.classList.add('active');document.getElementById('liveTab')?.classList.remove('active');loadFixtures();}
+function toggleDetail(btn){const d=btn.closest('.match-card')?.querySelector('.match-detail');if(!d)return;d.classList.toggle('open');btn.textContent=d.classList.contains('open')?'Cerrar':'Analizar';}
 const FILTER_IDS=['filterSearch','filterMinEdge','filterMinProb','filterMinOdds','filterMaxOdds','probMarket','probThreshold','sortBy','onlySpain','showAll'];
 function getFilterSettings(){const o={};FILTER_IDS.forEach(id=>{const el=document.getElementById(id);if(el)o[id]=el.type==='checkbox'?el.checked:el.value;});return o;}
 function applyFilterSettings(o){FILTER_IDS.forEach(id=>{const el=document.getElementById(id);if(!el||!(id in o))return;if(el.type==='checkbox')el.checked=!!o[id];else el.value=o[id];});toggleSpain();}
-function clearFilters(){applyFilterSettings({filterSearch:'',filterMinEdge:'',filterMinProb:'',filterMinOdds:'',filterMaxOdds:'',probMarket:'',probThreshold:'',sortBy:'score',onlySpain:true,showAll:false});}
+function clearFilters(){document.querySelectorAll('#profileChips .chip').forEach(b=>b.classList.remove('active'));applyFilterSettings({filterSearch:'',filterMinEdge:'',filterMinProb:'',filterMinOdds:'',filterMaxOdds:'',probMarket:'',probThreshold:'',sortBy:'score',onlySpain:true,showAll:false});}
 function applyProfile(name){
+  document.querySelectorAll('#profileChips .chip').forEach(b=>b.classList.toggle('active',b.dataset.profile===name));
   const base={filterSearch:'',filterMinEdge:'',filterMinProb:'',filterMinOdds:'',filterMaxOdds:'',probMarket:'',probThreshold:'',sortBy:'score',onlySpain:true,showAll:false};
   if(name==='value')Object.assign(base,{filterMinEdge:'3'});
+  if(name==='todos')Object.assign(base,{onlySpain:false,showAll:true,sortBy:'time'});
   if(name==='goles')Object.assign(base,{onlySpain:false,showAll:true,probMarket:'over25',probThreshold:'55'});
   if(name==='btts')Object.assign(base,{onlySpain:false,showAll:true,probMarket:'btts',probThreshold:'55'});
   if(name==='corners')Object.assign(base,{onlySpain:false,showAll:true,probMarket:'corners95',probThreshold:'55'});
@@ -948,7 +1108,7 @@ function storePicks(p){localStorage.setItem('valuePicksV10',JSON.stringify(p));r
 function savePick(btn){
   const picks=loadPicks();
   picks.unshift({date:btn.dataset.date||new Date().toISOString(),match:btn.dataset.match,league:btn.dataset.league,selection:btn.dataset.selection,odds:parseFloat(btn.dataset.odds),book:btn.dataset.book,fair:parseFloat(btn.dataset.fair),edge:parseFloat(btn.dataset.edge),stake:10,result:'pendiente',closing:''});
-  storePicks(picks);alert('Pick guardado en Sistemas');
+  storePicks(picks);btn.textContent='Guardado ✓';btn.disabled=true;
 }
 function updatePick(i,field,value){const p=loadPicks();if(!p[i])return;p[i][field]=(field==='stake'||field==='odds'||field==='closing')?parseFloat(value):value;storePicks(p);}
 function deletePick(i){const p=loadPicks();p.splice(i,1);storePicks(p);}
@@ -964,8 +1124,9 @@ function renderPicks(){
     const closing=parseFloat(p.closing);if(closing>1&&odds>1){clvSum+=odds/closing-1;clvN++;}
   });
   const yieldPct=stakeSettled?profit/stakeSettled*100:0;
-  sum.innerHTML='<b>'+picks.length+' picks</b> · cerrados '+settled+' · aciertos '+(settled?Math.round(wins/Math.max(1,settled)*100):0)+'% · beneficio '+profit.toFixed(2)+' € · yield '+yieldPct.toFixed(1)+'%'+(clvN?' · CLV medio '+(clvSum/clvN*100).toFixed(1)+'%':'');
-  list.innerHTML=picks.length?'<table><tr><th>Partido</th><th>Selección</th><th>Cuota</th><th>Stake</th><th>Resultado</th><th>Cierre</th><th></th></tr>'+picks.map((p,i)=>'<tr><td>'+esc(p.match)+'<br><span class="muted">'+esc(p.league||'')+' · '+esc(p.book||'')+'</span></td><td>'+esc(p.selection)+'</td><td>'+esc(p.odds)+'</td><td><input type="number" value="'+esc(p.stake)+'" style="width:64px" onchange="updatePick('+i+',\'stake\',this.value)"></td><td><select onchange="updatePick('+i+',\'result\',this.value)">'+['pendiente','ganada','perdida','nula'].map(r=>'<option '+(p.result===r?'selected':'')+'>'+r+'</option>').join('')+'</select></td><td><input type="number" step="0.01" value="'+esc(p.closing||'')+'" style="width:72px" onchange="updatePick('+i+',\'closing\',this.value)"></td><td><button onclick="deletePick('+i+')">Borrar</button></td></tr>').join('')+'</table>':'<p class="muted">Sin picks guardados.</p>';
+  const homePicks=document.getElementById('homePicks');if(homePicks)homePicks.textContent=picks.length;
+  sum.innerHTML='<div class="kpi-grid"><div class="kpi"><b>'+picks.length+'</b><span>Picks</span></div><div class="kpi"><b>'+(settled?Math.round(wins/Math.max(1,settled)*100):0)+'%</b><span>Aciertos</span></div><div class="kpi '+(profit>=0?'green':'amber')+'"><b>'+profit.toFixed(2)+' €</b><span>Beneficio</span></div><div class="kpi"><b>'+yieldPct.toFixed(1)+'%</b><span>Yield'+(clvN?' · CLV '+(clvSum/clvN*100).toFixed(1)+'%':'')+'</span></div></div>';
+  list.innerHTML=picks.length?picks.map((p,i)=>'<div class="pick-card"><div class="pick-head"><div><b>'+esc(p.match)+'</b><div class="muted">'+esc(p.league||'')+'</div></div><span class="badge '+(p.result==='ganada'?'value':p.result==='perdida'?'review':'')+'">'+esc(p.result)+'</span></div><div style="margin-top:8px"><b>'+esc(p.selection)+'</b> · cuota '+esc(p.odds)+' · '+esc(p.book||'')+'</div><div class="pick-controls"><label>Stake €<input type="number" value="'+esc(p.stake)+'" onchange="updatePick('+i+',\'stake\',this.value)"></label><label>Resultado<select onchange="updatePick('+i+',\'result\',this.value)">'+['pendiente','ganada','perdida','nula'].map(r=>'<option '+(p.result===r?'selected':'')+'>'+r+'</option>').join('')+'</select></label><label>Cuota cierre<input type="number" step="0.01" value="'+esc(p.closing||'')+'" onchange="updatePick('+i+',\'closing\',this.value)"></label><button class="danger" onclick="deletePick('+i+')">Borrar</button></div></div>').join(''):'<div class="empty"><b>Sin picks guardados</b>En Prepartido, pulsa Guardar pick en una cuota verde o ámbar.</div>';
 }
 function exportPicks(){
   const rows=[['fecha','partido','liga','seleccion','cuota','casa','stake','resultado','cuota_cierre']].concat(loadPicks().map(p=>[p.date,p.match,p.league,p.selection,p.odds,p.book,p.stake,p.result,p.closing]));
@@ -989,13 +1150,13 @@ async function enableNotifications(){
 }
 function checkAlarms(manual=true){
   const out=document.getElementById('alarmsOut');if(!out)return;
-  if(!lastAnalysed){out.innerHTML='<span class="warn">Primero escanea partidos.</span>';return;}
+  if(!lastAnalysed){out.innerHTML='<div class="empty"><b>Primero busca en Prepartido</b>Después vuelve aquí para comprobar alarmas.</div>';return;}
   const minEdge=(parseFloat(document.getElementById('alarmEdge').value)||0)/100;
   const minProb=(parseFloat(document.getElementById('alarmProb').value)||0)/100;
   const hits=[];
   lastAnalysed.forEach(item=>item.lines.forEach(x=>{if(x.headEdge!==null&&x.headEdge>=minEdge&&(x.fair||0)>=minProb)hits.push({item,x});}));
   hits.sort((a,b)=>b.x.headEdge-a.x.headEdge);
-  out.innerHTML=hits.length?hits.slice(0,20).map(({item,x})=>'<div class="ok">'+esc(item.league)+' · '+esc(item.ev.home_team)+' - '+esc(item.ev.away_team)+' · '+esc(x.name==='Draw'?'Empate':x.name)+' '+x.head.price+' ('+esc(x.head.book)+') edge '+(x.headEdge*100).toFixed(1)+'%</div>').join(''):'<span class="muted">Sin alarmas con esos filtros.</span>';
+  out.innerHTML=hits.length?hits.slice(0,20).map(({item,x})=>'<div class="line-detail"><b>'+esc(item.ev.home_team)+' - '+esc(item.ev.away_team)+'</b><div class="muted">'+esc(item.league)+'</div><span class="ok">'+esc(x.name==='Draw'?'Empate':x.name)+' '+x.head.price+' ('+esc(x.head.book)+') · value '+(x.headEdge*100).toFixed(1)+'%</span></div>').join(''):'<div class="empty"><b>Sin alarmas</b>Ninguna cuota supera esos filtros.</div>';
   const sig=hits.slice(0,5).map(({item,x})=>item.ev.home_team+x.name+x.head.price).join('|');
   if(hits.length&&'Notification' in window&&Notification.permission==='granted'&&(manual||sessionStorage.getItem('lastAlarmSig')!==sig)){
     new Notification('Value Bets: '+hits.length+' alarmas',{body:hits[0].item.ev.home_team+' - '+hits[0].item.ev.away_team+' · edge '+(hits[0].x.headEdge*100).toFixed(1)+'%'});
@@ -1017,7 +1178,7 @@ async function loadH2H(){
   const out=document.getElementById('h2hOut');
   const homeName=document.getElementById('h2hHome').value.trim(),awayName=document.getElementById('h2hAway').value.trim();
   if(homeName.length<3||awayName.length<3){out.innerHTML='<span class="warn">Escribe los dos equipos.</span>';return;}
-  out.textContent='Buscando equipos…';
+  out.innerHTML='<div class="loading">Analizando equipos…</div>';
   try{
     const [hs,as]=await Promise.all([api('/api/team-search?name='+encodeURIComponent(homeName)),api('/api/team-search?name='+encodeURIComponent(awayName))]);
     const home=hs.data.response?.[0]?.team,away=as.data.response?.[0]?.team;
@@ -1027,29 +1188,29 @@ async function loadH2H(){
     const meetings=(h2h.data.response||[]).filter(x=>x.goals&&x.goals.home!==null);
     const hw=meetings.filter(x=>x.goals.home>x.goals.away).length,dr=meetings.filter(x=>x.goals.home===x.goals.away).length,aw=meetings.length-hw-dr;
     const over=meetings.filter(x=>x.goals.home+x.goals.away>2.5).length,btts=meetings.filter(x=>x.goals.home>0&&x.goals.away>0).length;
-    const teamHtml=(team,s)=>'<div><b>'+esc(team.name)+'</b> últimos '+s.n+': '+s.w+'G '+s.d+'E '+s.l+'P · GF '+s.gf+' · GC '+s.ga+' · Over2.5 '+s.over+'% · Ambos marcan '+s.btts+'% · portería a cero '+s.cs+'% · sin marcar '+s.fts+'%</div>';
-    out.innerHTML=teamHtml(home,sh)+teamHtml(away,sa)
-      +'<div class="sec"><b>H2H:</b> '+meetings.length+' partidos · local '+hw+' · empate '+dr+' · visitante '+aw+(meetings.length?' · Over2.5 '+Math.round(over/meetings.length*100)+'% · Ambos marcan '+Math.round(btts/meetings.length*100)+'%':'')+'</div>'
-      +meetings.slice(0,10).map(x=>'<div class="muted">'+esc((x.fixture.date||'').slice(0,10))+' · '+esc(x.teams.home.name)+' '+x.goals.home+'-'+x.goals.away+' '+esc(x.teams.away.name)+'</div>').join('');
+    const teamHtml=(team,s)=>'<div class="stat-card"><b>'+esc(team.name)+'</b><div class="muted">Últimos '+s.n+' partidos</div><div>'+s.w+' ganados · '+s.d+' empates · '+s.l+' perdidos</div><div>Goles: '+s.gf+' a favor · '+s.ga+' en contra</div><div>Over 2.5: <b>'+s.over+'%</b> · Ambos marcan: <b>'+s.btts+'%</b></div><div>Portería a cero: '+s.cs+'% · Sin marcar: '+s.fts+'%</div></div>';
+    out.innerHTML='<div class="stat-cards">'+teamHtml(home,sh)+teamHtml(away,sa)+'</div>'
+      +'<div class="panel" style="margin:0"><h3>Enfrentamientos directos</h3><div>'+meetings.length+' partidos · local '+hw+' · empate '+dr+' · visitante '+aw+(meetings.length?' · Over 2.5 '+Math.round(over/meetings.length*100)+'% · Ambos marcan '+Math.round(btts/meetings.length*100)+'%':'')+'</div>'
+      +meetings.slice(0,10).map(x=>'<div class="muted" style="padding:7px 0;border-bottom:1px solid #22385e">'+esc((x.fixture.date||'').slice(0,10))+' · '+esc(x.teams.home.name)+' <b>'+x.goals.home+'-'+x.goals.away+'</b> '+esc(x.teams.away.name)+'</div>').join('')+'</div>';
     loadStatus(0);
   }catch(e){out.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
 }
 function toggleSpain(){if(lastAnalysed) renderOdds(lastAnalysed,lastMeta);}
 async function loadOdds(force=0){
-  const el=document.getElementById('odds');el.textContent='Cargando…';
+  const el=document.getElementById('odds');el.innerHTML='<div class="loading">Cargando liga…</div>';
   try{
     const key=document.getElementById('league').value;
     const extra=key.startsWith('extra:');
     const path=extra?('/api/extra-odds?league='+encodeURIComponent(key)+(force?'&force=1':'')):('/api/odds?league='+key+(force?'&force=1':''));
     const res=await api(path);
     lastAnalysed=analyseOdds(res.data||[],leagueLabel(key),extra,key);
-    lastMeta='Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s · '+leagueLabel(key)+(extra?' · segunda fuente, posible retraso':'');
+    lastMeta=leagueLabel(key)+(extra?' · posible retraso, revisar cuota':'');
     renderOdds(lastAnalysed,lastMeta);
   }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
 }
 async function scanOdds(group){
   const keys=SCAN_GROUPS[group]||[];
-  if(!confirm('Escanear '+keys.length+' competiciones puede gastar hasta '+keys.filter(k=>!k.startsWith('extra:')).length+' llamadas de la fuente principal si están en temporada y sin caché. Las extra comparten 1 llamada. ¿Seguir?')) return;
+  if(!confirm('Buscar en '+keys.length+' competiciones. Las ligas guardadas en caché no gastan llamadas. ¿Seguir?')) return;
   const el=document.getElementById('odds');
   let active=null;
   try{
@@ -1062,7 +1223,7 @@ async function scanOdds(group){
   let analysed=[],errors=0,fromCache=0,fromApi=0,extraDone=false;
   for(let i=0;i<todo.length;i++){
     const key=todo[i], extra=key.startsWith('extra:');
-    el.innerHTML='<p class="muted">Escaneando '+(i+1)+'/'+todo.length+': '+esc(leagueLabel(key))+'…</p>';
+    el.innerHTML='<div class="loading">Buscando value '+(i+1)+'/'+todo.length+'<br><b>'+esc(leagueLabel(key))+'</b></div>';
     try{
       const res=await api(extra?('/api/extra-odds?league='+encodeURIComponent(key)):('/api/odds?league='+key));
       if(res.source==='cache') fromCache++; else if(extra){ if(!extraDone){fromApi++; extraDone=true;} } else fromApi++;
@@ -1071,16 +1232,16 @@ async function scanOdds(group){
   }
   analysed.sort((a,b)=>b.maxScore-a.maxScore);
   lastAnalysed=analysed;
-  lastMeta='Escaneo '+group+': '+todo.length+' competiciones'+(skipped?' · '+skipped+' fuera de temporada saltadas':'')+' · '+fromApi+' llamadas nuevas · '+fromCache+' desde caché'+(errors?' · '+errors+' sin datos':'');
+  lastMeta=todo.length+' competiciones revisadas'+(skipped?' · '+skipped+' fuera de temporada':'')+(errors?' · '+errors+' sin datos':'');
   renderOdds(lastAnalysed,lastMeta);
   loadStatus(0);
 }
 async function loadStandings(){
-  const el=document.getElementById('standings');el.textContent='Cargando…';
+  const el=document.getElementById('standings');el.innerHTML='<div class="loading">Cargando clasificación…</div>';
   try{
     const res=await api('/api/standings?code='+document.getElementById('code').value);
     const table=res.data.standings?.[0]?.table||[];
-    el.innerHTML='<table>'+table.map(r=>'<tr><td>'+r.position+'</td><td>'+esc(r.team?.name)+'</td><td>'+r.points+'</td><td>'+r.won+'-'+r.draw+'-'+r.lost+'</td></tr>').join('')+'</table>';
+    el.innerHTML='<div style="overflow-x:auto"><table><tr><th>#</th><th>Equipo</th><th>Pts</th><th>G-E-P</th></tr>'+table.map(r=>'<tr><td>'+r.position+'</td><td>'+esc(r.team?.name)+'</td><td><b>'+r.points+'</b></td><td>'+r.won+'-'+r.draw+'-'+r.lost+'</td></tr>').join('')+'</table></div>';
   }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
 }
 function calc(){
@@ -1095,7 +1256,7 @@ document.getElementById('autoLive').addEventListener('change',e=>{
   if(timer) clearInterval(timer);
   if(e.target.checked){loadLive();timer=setInterval(loadLive,300000);}
 });
-refreshPresets();renderPicks();loadStatus(0);
+refreshPresets();renderPicks();showScreen('inicio');loadStatus(0);
 </script></body></html>
 """
 
