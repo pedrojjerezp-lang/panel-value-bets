@@ -14,19 +14,94 @@ KEYS = {
     "footballData": os.getenv("FOOTBALL_DATA_TOKEN", ""),
     "oddsPapi": os.getenv("ODDSPAPI_KEY", ""),
     "sportmonks": os.getenv("SPORTMONKS_TOKEN", ""),
+    "footballOdds": os.getenv("FOOTBALL_ODDS_API_KEY", "demo"),
 }
 # Topes locales prudentes para planes gratuitos.
-CAPS = {"apiFootball": 90, "oddsApi": 450, "footballData": 500, "oddsPapi": 220, "sportmonks": 500}
+CAPS = {"apiFootball": 90, "oddsApi": 450, "footballData": 500, "oddsPapi": 220, "sportmonks": 500, "footballOdds": 400}
 MONTHLY = {"oddsApi", "oddsPapi"}
 LEAGUES = {
-    "soccer_spain_la_liga": "LaLiga",
-    "soccer_spain_segunda_division": "Segunda",
-    "soccer_epl": "Premier League",
-    "soccer_italy_serie_a": "Serie A",
-    "soccer_germany_bundesliga": "Bundesliga",
-    "soccer_france_ligue_one": "Ligue 1",
-    "soccer_uefa_champs_league": "Champions League",
-    "soccer_uefa_europa_league": "Europa League",
+    'soccer_spain_la_liga': 'LaLiga',
+    'soccer_spain_segunda_division': 'Segunda',
+    'soccer_spain_copa_del_rey': 'Copa del Rey',
+    'soccer_epl': 'Premier League',
+    'soccer_efl_champ': 'Championship',
+    'soccer_england_league1': 'League One',
+    'soccer_england_league2': 'League Two',
+    'soccer_fa_cup': 'FA Cup',
+    'soccer_england_efl_cup': 'EFL Cup',
+    'soccer_england_efl_trophy': 'EFL Trophy',
+    'soccer_italy_serie_a': 'Serie A',
+    'soccer_italy_serie_b': 'Serie B',
+    'soccer_italy_coppa_italia': 'Coppa Italia',
+    'soccer_germany_bundesliga': 'Bundesliga',
+    'soccer_germany_bundesliga2': 'Bundesliga 2',
+    'soccer_germany_dfb_pokal': 'DFB Pokal',
+    'soccer_germany_liga3': 'Liga 3 Alemania',
+    'soccer_germany_bundesliga_women': 'Bundesliga femenina',
+    'soccer_france_ligue_one': 'Ligue 1',
+    'soccer_france_ligue_two': 'Ligue 2',
+    'soccer_france_coupe_de_france': 'Copa de Francia',
+    'soccer_netherlands_eredivisie': 'Eredivisie',
+    'soccer_portugal_primeira_liga': 'Primeira Liga',
+    'soccer_belgium_first_div': 'Bélgica',
+    'soccer_spl': 'Escocia',
+    'soccer_austria_bundesliga': 'Austria',
+    'soccer_switzerland_superleague': 'Suiza',
+    'soccer_turkey_super_league': 'Turquía',
+    'soccer_greece_super_league': 'Grecia',
+    'soccer_poland_ekstraklasa': 'Polonia',
+    'soccer_denmark_superliga': 'Dinamarca',
+    'soccer_norway_eliteserien': 'Noruega',
+    'soccer_sweden_allsvenskan': 'Suecia',
+    'soccer_sweden_superettan': 'Superettan Suecia',
+    'soccer_finland_veikkausliiga': 'Finlandia',
+    'soccer_league_of_ireland': 'Irlanda',
+    'soccer_russia_premier_league': 'Rusia',
+    'soccer_uefa_champs_league': 'Champions League',
+    'soccer_uefa_europa_league': 'Europa League',
+    'soccer_uefa_europa_conference_league': 'Conference League',
+    'soccer_uefa_nations_league': 'Nations League',
+    'soccer_uefa_champs_league_qualification': 'Previa Champions',
+    'soccer_uefa_champs_league_women': 'Champions femenina',
+    'soccer_uefa_european_championship': 'Eurocopa',
+    'soccer_uefa_euro_qualification': 'Clasificación Eurocopa',
+    'soccer_fifa_world_cup_qualifiers_europe': 'Clasificación Mundial Europa',
+    'soccer_usa_mls': 'MLS',
+    'soccer_mexico_ligamx': 'Liga MX',
+    'soccer_brazil_campeonato': 'Brasil Serie A',
+    'soccer_brazil_serie_b': 'Brasil Serie B',
+    'soccer_argentina_primera_division': 'Argentina',
+    'soccer_chile_campeonato': 'Chile',
+    'soccer_conmebol_copa_libertadores': 'Libertadores',
+    'soccer_conmebol_copa_sudamericana': 'Sudamericana',
+    'soccer_japan_j_league': 'Japón',
+    'soccer_korea_kleague1': 'Corea del Sur',
+    'soccer_australia_aleague': 'Australia',
+    'soccer_saudi_arabia_pro_league': 'Arabia Saudí',
+    'soccer_china_superleague': 'China',
+    'soccer_africa_cup_of_nations': 'Copa África',
+    'soccer_fifa_world_cup': 'Mundial',
+    'soccer_fifa_world_cup_qualifiers_south_america': 'Clasificación Mundial Sudamérica',
+    'soccer_fifa_world_cup_womens': 'Mundial femenino',
+    'soccer_fifa_club_world_cup': 'Mundial de Clubes',
+    'soccer_concacaf_gold_cup': 'Copa Oro',
+    'soccer_concacaf_leagues_cup': 'Leagues Cup',
+    'soccer_conmebol_copa_america': 'Copa América',
+}
+EXTRA_LEAGUES = {
+    "extra:chequia": {"label": "Chequia extra", "countries": ["czechia", "czech republic"], "terms": ["czech", "fortuna liga", "first league"]},
+    "extra:croacia": {"label": "Croacia extra", "countries": ["croatia"], "terms": ["hnl", "croatia", "croatian"]},
+    "extra:serbia": {"label": "Serbia extra", "countries": ["serbia"], "terms": ["super liga", "superliga", "serbia"]},
+    "extra:rumania": {"label": "Rumanía extra", "countries": ["romania"], "terms": ["liga 1", "superliga", "romania"]},
+    "extra:hungria": {"label": "Hungría extra", "countries": ["hungary"], "terms": ["nb i", "otp", "hungary"]},
+    "extra:eslovaquia": {"label": "Eslovaquia extra", "countries": ["slovakia"], "terms": ["super liga", "nike liga", "slovakia"]},
+    "extra:eslovenia": {"label": "Eslovenia extra", "countries": ["slovenia"], "terms": ["prvaliga", "prva liga", "slovenia"]},
+    "extra:bulgaria": {"label": "Bulgaria extra", "countries": ["bulgaria"], "terms": ["first league", "parva liga", "bulgaria"]},
+    "extra:ucrania": {"label": "Ucrania extra", "countries": ["ukraine"], "terms": ["premier league", "ukraine"]},
+    "extra:israel": {"label": "Israel extra", "countries": ["israel"], "terms": ["ligat", "premier league", "israel"]},
+    "extra:chipre": {"label": "Chipre extra", "countries": ["cyprus"], "terms": ["first division", "cyprus"]},
+    "extra:islandia": {"label": "Islandia extra", "countries": ["iceland"], "terms": ["besta deild", "urvalsdeild", "iceland"]},
+    "extra:estonia": {"label": "Estonia extra", "countries": ["estonia"], "terms": ["meistriliiga", "estonia"]},
 }
 STANDINGS_CODES = {"PD", "PL", "SA", "BL1", "FL1", "CL", "DED", "PPL", "BSA", "ELC"}
 
@@ -135,6 +210,7 @@ async def status(request: Request, test: int = 0):
         "footballData": ("https://api.football-data.org/v4/competitions", {"X-Auth-Token": KEYS["footballData"]}, {}, 1),
         "oddsPapi": ("https://api.oddspapi.io/v4/sports", {}, {"apiKey": KEYS["oddsPapi"]}, 1),
         "sportmonks": ("https://api.sportmonks.com/v3/football/leagues", {}, {"api_token": KEYS["sportmonks"]}, 1),
+        "footballOdds": ("https://footballoddsapi.com/v1/leagues", {"X-Api-Key": KEYS["footballOdds"]}, {}, 1),
     }
     for provider in KEYS:
         item = {"configured": bool(KEYS[provider]), "usage": usage_count(provider), "cap": CAPS[provider], "period": period_for(provider)}
@@ -220,9 +296,97 @@ async def odds(request: Request, league: str = "soccer_spain_la_liga", force: in
     require_auth(request)
     if league not in LEAGUES:
         raise HTTPException(status_code=400, detail="Liga no permitida")
-    return await cached_fetch("odds:v5:" + league, 900, force, "oddsApi",
+    return await cached_fetch("odds:v8:" + league, 900, force, "oddsApi",
         "https://api.the-odds-api.com/v4/sports/" + league + "/odds",
         {}, {"apiKey": KEYS["oddsApi"], "regions": "eu", "markets": "h2h", "oddsFormat": "decimal"}, cost=1)
+
+
+@app.get("/api/odds-sports")
+async def odds_sports(request: Request, force: int = 0):
+    require_auth(request)
+    return await cached_fetch("odds-sports:v8", 6 * 3600, force, "oddsApi",
+        "https://api.the-odds-api.com/v4/sports", {}, {"apiKey": KEYS["oddsApi"]}, cost=0)
+
+FEED_TITLES = {
+    "bet365": "Bet365 (feed extra)", "kambi": "Kambi (feed extra)",
+    "betsson": "Betsson (feed extra)", "altenar": "Altenar (feed extra)",
+    "betby": "BETBY (feed extra)", "delasport": "Delasport (feed extra)",
+    "betconstruct": "BetConstruct (feed extra)", "entain": "Entain (feed extra)",
+    "flutter": "Flutter (feed extra)", "1xbet": "1xBet (feed extra)",
+    "fonbet": "Fonbet (feed extra)", "williamhill": "William Hill (feed extra)",
+    "draftkings": "DraftKings (feed extra)", "mansion": "M88 (feed extra)",
+    "sbobet": "SBOBET (feed extra)", "bovada": "Bovada (feed extra)",
+    "betway": "Betway (feed extra)", "betclic": "Betclic (feed extra)",
+    "sportradar": "Sportradar (feed extra)", "coolbet": "Coolbet (feed extra)",
+    "voibet": "Voi.Bet (feed extra)", "sx": "SX Bet (feed extra)",
+    "polymarket": "Polymarket (feed extra)", "novig": "Novig (feed extra)",
+}
+
+def _iso_ms(value):
+    try:
+        return datetime.datetime.fromtimestamp(float(value) / 1000, datetime.timezone.utc).isoformat()
+    except Exception:
+        return None
+
+def normalize_extra_event(f):
+    if (f.get("status") or "prematch") != "prematch":
+        return None
+    home, away = f.get("home"), f.get("away")
+    if not home or not away:
+        return None
+    books = []
+    for feed, odds in (f.get("odds") or {}).items():
+        if not isinstance(odds, dict):
+            continue
+        prices = odds.get("1x2")
+        if not isinstance(prices, list) or len(prices) != 3:
+            continue
+        if any((not isinstance(p, (int, float))) or p <= 1 for p in prices):
+            continue
+        key = "betclic_es" if feed == "betclic" else feed
+        books.append({
+            "key": key,
+            "title": FEED_TITLES.get(feed, feed + " (feed extra)"),
+            "last_update": _iso_ms(odds.get("updated")),
+            "markets": [{"key": "h2h", "outcomes": [
+                {"name": home, "price": prices[0]},
+                {"name": "Draw", "price": prices[1]},
+                {"name": away, "price": prices[2]},
+            ]}],
+        })
+    if not books:
+        return None
+    return {"home_team": home, "away_team": away,
+            "commence_time": _iso_ms(f.get("kickoff")), "bookmakers": books}
+
+@app.get("/api/extra-odds")
+async def extra_odds(request: Request, league: str, force: int = 0):
+    require_auth(request)
+    cfg = EXTRA_LEAGUES.get(league)
+    if not cfg:
+        raise HTTPException(status_code=400, detail="Liga extra no permitida")
+    cache_key = "footballodds:odds:v8"
+    res = None if force else cache_get(cache_key, 900)
+    if not res:
+        data = await fetch_json("footballOdds", "https://footballoddsapi.com/v1/odds",
+            {"X-Api-Key": KEYS["footballOdds"]}, {}, cost=1)
+        cache_set(cache_key, data)
+        res = {"source": "api", "age_seconds": 0, "data": data}
+    banned = ["women", "femen", "u17", "u19", "u20", "u21", "u23", "reserve", "cup", "copa", "second", "liga 2", "2. liga", "division 2"]
+    out = []
+    for f in ((res.get("data") or {}).get("fixtures") or []):
+        country = str(f.get("country") or "").strip().lower()
+        name = str(f.get("league") or "").strip().lower()
+        if country not in cfg["countries"]:
+            continue
+        if any(b in name for b in banned):
+            continue
+        if not any(t in name for t in cfg["terms"]):
+            continue
+        ev = normalize_extra_event(f)
+        if ev:
+            out.append(ev)
+    return {"source": res.get("source", "api"), "age_seconds": res.get("age_seconds", 0), "data": out}
 
 @app.get("/api/standings")
 async def standings(request: Request, code: str = "PD", force: int = 0):
@@ -272,7 +436,7 @@ button{cursor:pointer;background:#2563eb;border:0}.ok{color:#4ade80}.warn{color:
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:7px;border-bottom:1px solid #26365c;text-align:left}
 </style></head><body>
 <h1>Panel Value Bets</h1>
-<p class="muted">Backend externo con caché y control de cuota para planes gratuitos. Versión 6: mejor cuota española visible y resumen de verdes.</p>
+<p class="muted">Backend externo con caché y control de cuota para planes gratuitos. Versión 8: 80 competiciones, 67 de la fuente principal y 13 extra de Europa. Filtro España limpio.</p>
 <div class="card"><h2>Conexiones</h2><div id="status">Cargando…</div>
 <button onclick="loadStatus(1)">Probar claves</button></div>
 <div class="card"><h2>Partidos y directo</h2>
@@ -281,14 +445,11 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:7px;borde
 <label><input type="checkbox" id="autoLive"> Auto directo cada 5 min</label>
 <div id="fixtures"></div></div>
 <div class="card"><h2>Cuotas</h2>
-<select id="league">
-<option value="soccer_spain_la_liga">LaLiga</option><option value="soccer_spain_segunda_division">Segunda</option>
-<option value="soccer_epl">Premier League</option><option value="soccer_italy_serie_a">Serie A</option>
-<option value="soccer_germany_bundesliga">Bundesliga</option><option value="soccer_france_ligue_one">Ligue 1</option>
-<option value="soccer_uefa_champs_league">Champions</option><option value="soccer_uefa_europa_league">Europa League</option>
-</select><button onclick="loadOdds()">Cargar cuotas</button><button onclick="loadOdds(1)">Actualizar</button><label><input type="checkbox" id="onlySpain" onchange="loadOdds()"> Solo España/Betfair</label><div id="odds"></div></div>
+<select id="league"><optgroup label="España"><option value="soccer_spain_la_liga">LaLiga</option><option value="soccer_spain_segunda_division">Segunda</option><option value="soccer_spain_copa_del_rey">Copa del Rey</option></optgroup><optgroup label="Inglaterra"><option value="soccer_epl">Premier League</option><option value="soccer_efl_champ">Championship</option><option value="soccer_england_league1">League One</option><option value="soccer_england_league2">League Two</option><option value="soccer_fa_cup">FA Cup</option><option value="soccer_england_efl_cup">EFL Cup</option><option value="soccer_england_efl_trophy">EFL Trophy</option></optgroup><optgroup label="Italia"><option value="soccer_italy_serie_a">Serie A</option><option value="soccer_italy_serie_b">Serie B</option><option value="soccer_italy_coppa_italia">Coppa Italia</option></optgroup><optgroup label="Alemania"><option value="soccer_germany_bundesliga">Bundesliga</option><option value="soccer_germany_bundesliga2">Bundesliga 2</option><option value="soccer_germany_dfb_pokal">DFB Pokal</option><option value="soccer_germany_liga3">Liga 3 Alemania</option><option value="soccer_germany_bundesliga_women">Bundesliga femenina</option></optgroup><optgroup label="Francia"><option value="soccer_france_ligue_one">Ligue 1</option><option value="soccer_france_ligue_two">Ligue 2</option><option value="soccer_france_coupe_de_france">Copa de Francia</option></optgroup><optgroup label="Resto de Europa"><option value="soccer_netherlands_eredivisie">Eredivisie</option><option value="soccer_portugal_primeira_liga">Primeira Liga</option><option value="soccer_belgium_first_div">Bélgica</option><option value="soccer_spl">Escocia</option><option value="soccer_austria_bundesliga">Austria</option><option value="soccer_switzerland_superleague">Suiza</option><option value="soccer_turkey_super_league">Turquía</option><option value="soccer_greece_super_league">Grecia</option><option value="soccer_poland_ekstraklasa">Polonia</option><option value="soccer_denmark_superliga">Dinamarca</option><option value="soccer_norway_eliteserien">Noruega</option><option value="soccer_sweden_allsvenskan">Suecia</option><option value="soccer_sweden_superettan">Superettan Suecia</option><option value="soccer_finland_veikkausliiga">Finlandia</option><option value="soccer_league_of_ireland">Irlanda</option><option value="soccer_russia_premier_league">Rusia</option></optgroup><optgroup label="UEFA y selecciones Europa"><option value="soccer_uefa_champs_league">Champions League</option><option value="soccer_uefa_europa_league">Europa League</option><option value="soccer_uefa_europa_conference_league">Conference League</option><option value="soccer_uefa_nations_league">Nations League</option><option value="soccer_uefa_champs_league_qualification">Previa Champions</option><option value="soccer_uefa_champs_league_women">Champions femenina</option><option value="soccer_uefa_european_championship">Eurocopa</option><option value="soccer_uefa_euro_qualification">Clasificación Eurocopa</option><option value="soccer_fifa_world_cup_qualifiers_europe">Clasificación Mundial Europa</option></optgroup><optgroup label="Extra Europa (segunda fuente)"><option value="extra:chequia">Chequia extra</option><option value="extra:croacia">Croacia extra</option><option value="extra:serbia">Serbia extra</option><option value="extra:rumania">Rumanía extra</option><option value="extra:hungria">Hungría extra</option><option value="extra:eslovaquia">Eslovaquia extra</option><option value="extra:eslovenia">Eslovenia extra</option><option value="extra:bulgaria">Bulgaria extra</option><option value="extra:ucrania">Ucrania extra</option><option value="extra:israel">Israel extra</option><option value="extra:chipre">Chipre extra</option><option value="extra:islandia">Islandia extra</option><option value="extra:estonia">Estonia extra</option></optgroup><optgroup label="Resto del mundo"><option value="soccer_usa_mls">MLS</option><option value="soccer_mexico_ligamx">Liga MX</option><option value="soccer_brazil_campeonato">Brasil Serie A</option><option value="soccer_brazil_serie_b">Brasil Serie B</option><option value="soccer_argentina_primera_division">Argentina</option><option value="soccer_chile_campeonato">Chile</option><option value="soccer_conmebol_copa_libertadores">Libertadores</option><option value="soccer_conmebol_copa_sudamericana">Sudamericana</option><option value="soccer_japan_j_league">Japón</option><option value="soccer_korea_kleague1">Corea del Sur</option><option value="soccer_australia_aleague">Australia</option><option value="soccer_saudi_arabia_pro_league">Arabia Saudí</option><option value="soccer_china_superleague">China</option><option value="soccer_africa_cup_of_nations">Copa África</option><option value="soccer_fifa_world_cup">Mundial</option><option value="soccer_fifa_world_cup_qualifiers_south_america">Clasificación Mundial Sudamérica</option><option value="soccer_fifa_world_cup_womens">Mundial femenino</option><option value="soccer_fifa_club_world_cup">Mundial de Clubes</option><option value="soccer_concacaf_gold_cup">Copa Oro</option><option value="soccer_concacaf_leagues_cup">Leagues Cup</option><option value="soccer_conmebol_copa_america">Copa América</option></optgroup></select><button onclick="loadOdds()">Cargar liga</button><button onclick="loadOdds(1)">Actualizar liga</button><label><input type="checkbox" id="onlySpain" checked onchange="toggleSpain()"> Solo España/Betfair</label>
+<div><button onclick="scanOdds('principales')">Escanear principales (12)</button><button onclick="scanOdds('europa')">Escanear Europa (59)</button><button onclick="scanOdds('todo')">Escanear todo (80)</button></div>
+<p class="muted">Cada liga principal sin caché gasta 1 llamada, pero el escaneo salta las que están fuera de temporada. La caché dura 15 minutos. Las 13 extra comparten 1 llamada de la segunda fuente y en modo gratuito pueden ir unos 15 minutos tarde: salen en ámbar, nunca en verde. Para uso diario, escanea principales.</p><div id="odds"></div></div>
 <div class="card"><h2>Clasificación</h2>
-<select id="code"><option>PD</option><option>PL</option><option>SA</option><option>BL1</option><option>FL1</option><option>CL</option></select>
+<select id="code"><option>PD</option><option>PL</option><option>SA</option><option>BL1</option><option>FL1</option><option>CL</option><option>DED</option><option>PPL</option><option>ELC</option><option>BSA</option></select>
 <button onclick="loadStandings()">Cargar</button><div id="standings"></div></div>
 <div class="card"><h2>Calculadora value</h2>
 <input id="prob" type="number" step="0.1" placeholder="Prob. modelo %">
@@ -330,14 +491,13 @@ function renderFixtures(res,el){
 }
 async function loadFixtures(){const el=document.getElementById('fixtures');el.textContent='Cargando…';try{renderFixtures(await api('/api/fixtures'),el);}catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}}
 async function loadLive(){const el=document.getElementById('fixtures');el.textContent='Cargando…';try{renderFixtures(await api('/api/live'),el);}catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}}
-async function loadOdds(force=0){
-  const el=document.getElementById('odds');el.textContent='Cargando…';
-  try{
-    const res=await api('/api/odds?league='+document.getElementById('league').value+(force?'&force=1':''));
+const SCAN_GROUPS={"principales": ["soccer_spain_la_liga", "soccer_spain_segunda_division", "soccer_epl", "soccer_italy_serie_a", "soccer_germany_bundesliga", "soccer_france_ligue_one", "soccer_netherlands_eredivisie", "soccer_portugal_primeira_liga", "soccer_uefa_champs_league", "soccer_uefa_europa_league", "soccer_uefa_europa_conference_league", "soccer_efl_champ"], "europa": ["soccer_spain_la_liga", "soccer_spain_segunda_division", "soccer_spain_copa_del_rey", "soccer_epl", "soccer_efl_champ", "soccer_england_league1", "soccer_england_league2", "soccer_fa_cup", "soccer_england_efl_cup", "soccer_england_efl_trophy", "soccer_italy_serie_a", "soccer_italy_serie_b", "soccer_italy_coppa_italia", "soccer_germany_bundesliga", "soccer_germany_bundesliga2", "soccer_germany_dfb_pokal", "soccer_germany_liga3", "soccer_germany_bundesliga_women", "soccer_france_ligue_one", "soccer_france_ligue_two", "soccer_france_coupe_de_france", "soccer_netherlands_eredivisie", "soccer_portugal_primeira_liga", "soccer_belgium_first_div", "soccer_spl", "soccer_austria_bundesliga", "soccer_switzerland_superleague", "soccer_turkey_super_league", "soccer_greece_super_league", "soccer_poland_ekstraklasa", "soccer_denmark_superliga", "soccer_norway_eliteserien", "soccer_sweden_allsvenskan", "soccer_sweden_superettan", "soccer_finland_veikkausliiga", "soccer_league_of_ireland", "soccer_russia_premier_league", "soccer_uefa_champs_league", "soccer_uefa_europa_league", "soccer_uefa_europa_conference_league", "soccer_uefa_nations_league", "soccer_uefa_champs_league_qualification", "soccer_uefa_champs_league_women", "soccer_uefa_european_championship", "soccer_uefa_euro_qualification", "soccer_fifa_world_cup_qualifiers_europe", "extra:chequia", "extra:croacia", "extra:serbia", "extra:rumania", "extra:hungria", "extra:eslovaquia", "extra:eslovenia", "extra:bulgaria", "extra:ucrania", "extra:israel", "extra:chipre", "extra:islandia", "extra:estonia"], "todo": ["soccer_spain_la_liga", "soccer_spain_segunda_division", "soccer_spain_copa_del_rey", "soccer_epl", "soccer_efl_champ", "soccer_england_league1", "soccer_england_league2", "soccer_fa_cup", "soccer_england_efl_cup", "soccer_england_efl_trophy", "soccer_italy_serie_a", "soccer_italy_serie_b", "soccer_italy_coppa_italia", "soccer_germany_bundesliga", "soccer_germany_bundesliga2", "soccer_germany_dfb_pokal", "soccer_germany_liga3", "soccer_germany_bundesliga_women", "soccer_france_ligue_one", "soccer_france_ligue_two", "soccer_france_coupe_de_france", "soccer_netherlands_eredivisie", "soccer_portugal_primeira_liga", "soccer_belgium_first_div", "soccer_spl", "soccer_austria_bundesliga", "soccer_switzerland_superleague", "soccer_turkey_super_league", "soccer_greece_super_league", "soccer_poland_ekstraklasa", "soccer_denmark_superliga", "soccer_norway_eliteserien", "soccer_sweden_allsvenskan", "soccer_sweden_superettan", "soccer_finland_veikkausliiga", "soccer_league_of_ireland", "soccer_russia_premier_league", "soccer_uefa_champs_league", "soccer_uefa_europa_league", "soccer_uefa_europa_conference_league", "soccer_uefa_nations_league", "soccer_uefa_champs_league_qualification", "soccer_uefa_champs_league_women", "soccer_uefa_european_championship", "soccer_uefa_euro_qualification", "soccer_fifa_world_cup_qualifiers_europe", "extra:chequia", "extra:croacia", "extra:serbia", "extra:rumania", "extra:hungria", "extra:eslovaquia", "extra:eslovenia", "extra:bulgaria", "extra:ucrania", "extra:israel", "extra:chipre", "extra:islandia", "extra:estonia", "soccer_usa_mls", "soccer_mexico_ligamx", "soccer_brazil_campeonato", "soccer_brazil_serie_b", "soccer_argentina_primera_division", "soccer_chile_campeonato", "soccer_conmebol_copa_libertadores", "soccer_conmebol_copa_sudamericana", "soccer_japan_j_league", "soccer_korea_kleague1", "soccer_australia_aleague", "soccer_saudi_arabia_pro_league", "soccer_china_superleague", "soccer_africa_cup_of_nations", "soccer_fifa_world_cup", "soccer_fifa_world_cup_qualifiers_south_america", "soccer_fifa_world_cup_womens", "soccer_fifa_club_world_cup", "soccer_concacaf_gold_cup", "soccer_concacaf_leagues_cup", "soccer_conmebol_copa_america"]};
+let lastAnalysed=null,lastMeta='';
+function leagueLabel(key){const o=document.querySelector('#league option[value="'+key+'"]');return o?o.textContent:key;}
+function analyseOdds(events,league,delayed=false){
     const spainLikely=new Set(['sport888','betsson','williamhill','winamax_es','betclic_es']);
     const groupOf=k=>k.startsWith('unibet')?'unibet':(k.startsWith('winamax')?'winamax':(k.startsWith('sport888')?'sport888':(k.startsWith('betclic')?'betclic':k)));
-    const fmtEdge=e=>e===null||e===undefined?'':(e>=0?'+':'')+(e*100).toFixed(1)+'%';
-    const analysed=(res.data||[]).map(ev=>{
+    return (events||[]).map(ev=>{
       const offers={}; const books=[];
       (ev.bookmakers||[]).forEach(b=>{
         const m=(b.markets||[]).find(x=>x.key==='h2h');
@@ -361,7 +521,7 @@ async function loadOdds(force=0){
         const pb=spainLikely.has(b.key)?0:(b.key==='betfair_ex_eu'?1:2);
         return pa-pb;
       }));
-      const ref=books.find(b=>b.key==='pinnacle')||books.find(b=>b.key==='betfair_ex_eu')||books.find(b=>b.key==='matchbook')||books.slice().sort((a,b)=>a.over-b.over)[0];
+      const ref=books.find(b=>b.key==='pinnacle')||books.find(b=>b.key==='sbobet')||books.find(b=>b.key==='betfair_ex_eu')||books.find(b=>b.key==='matchbook')||books.slice().sort((a,b)=>a.over-b.over)[0];
       const newest=Math.max(...books.map(b=>b.updated||0),0);
       const staleFor=o=>!!(o&&o.updated&&((newest&&newest-o.updated>3*3600*1000)||Date.now()-o.updated>3*3600*1000));
       const lines=Object.entries(offers).map(([name,list])=>{
@@ -383,11 +543,11 @@ async function loadOdds(force=0){
         if(bestSpain&&(spainEdge===null||spainEdge>=0.015||!(betfairEdge>=0.03))){head=bestSpain;headEdge=spainEdge;}
         else if(betfair&&betfairEdge>=0.03){head=betfair;headEdge=betfairEdge;}
         else if(bestSpain){head=bestSpain;headEdge=spainEdge;}
-        if(spainEdge!==null&&spainEdge>=0.03&&spainEdge<=0.12&&secondSpainEdge!==null&&secondSpainEdge>=0.03&&!staleFor(bestSpain)){
+        if(!delayed&&spainEdge!==null&&spainEdge>=0.03&&spainEdge<=0.12&&secondSpainEdge!==null&&secondSpainEdge>=0.03&&!staleFor(bestSpain)){
           head=bestSpain;headEdge=spainEdge;status='VALUE probable España';cls='ok';score=10+spainEdge;
         }else if(spainEdge!==null&&spainEdge>=0.03){
           head=bestSpain;headEdge=spainEdge;status='REVISAR';cls='warn';score=5+Math.min(spainEdge,0.12);
-          reason=spainEdge>0.12?'edge demasiado alto':(staleFor(bestSpain)?'cuota antigua':'sin confirmación española');
+          reason=delayed?'fuente extra con posible retraso, comprobar cuota actual':(spainEdge>0.12?'edge demasiado alto':(staleFor(bestSpain)?'cuota antigua':'sin confirmación española'));
         }else if(betfairEdge!==null&&betfairEdge>=0.03){
           head=betfair;headEdge=betfairEdge;status='REVISAR';cls='warn';score=4+Math.min(betfairEdge,0.12);
           reason=betfairEdge>0.12?'edge demasiado alto':(staleFor(betfair)?'cuota antigua':'comprobar cuota y liquidez en Betfair.es');
@@ -397,37 +557,87 @@ async function loadOdds(force=0){
         }else if(headEdge!==null&&headEdge>=0.015){cls='';}
         return {name,v,second,bestSpain,secondSpain,betfair,head,headEdge,fair,edge,secondEdge,spainEdge,secondSpainEdge,betfairEdge,refPrice,status,reason,cls,score};
       }).sort((a,b)=>b.score-a.score);
-      return {ev,lines,ref,maxScore:Math.max(...lines.map(x=>x.score),-9)};
+      return {ev,lines,ref,league,maxScore:Math.max(...lines.map(x=>x.score),-9)};
     }).sort((a,b)=>b.maxScore-a.maxScore);
+}
+function renderOdds(analysed,meta){
+    const el=document.getElementById('odds');
+    const fmtEdge=e=>e===null||e===undefined?'':(e>=0?'+':'')+(e*100).toFixed(1)+'%';
     const allLines=analysed.flatMap(x=>x.lines);
     const greenCount=allLines.filter(x=>x.cls==='ok').length;
     const warnCount=allLines.filter(x=>x.cls==='warn').length;
     const onlySpain=document.getElementById('onlySpain')&&document.getElementById('onlySpain').checked;
-    const rows=analysed.map(({ev,lines,ref})=>{
-      const shown=onlySpain?lines.filter(x=>(x.spainEdge!==null&&x.spainEdge>=0.03)||(x.betfairEdge!==null&&x.betfairEdge>=0.03)):lines;
+    const isShown=x=>!onlySpain||(x.spainEdge!==null&&x.spainEdge>=0.03)||(x.betfairEdge!==null&&x.betfairEdge>=0.03);
+    const visibleCount=allLines.filter(isShown).length;
+    const rows=analysed.map(({ev,lines,ref,league})=>{
+      const shown=lines.filter(isShown);
       if(!shown.length) return '';
       const when=ev.commence_time?new Date(ev.commence_time).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
       const txt=shown.map(x=>{
         const label=x.name==='Draw'?'Empate':x.name;
         const edgeTxt=x.fair===null?'':' · justa '+(x.fair*100).toFixed(1)+'% · edge '+fmtEdge(x.headEdge);
         const statusTxt=x.status?' · '+x.status+(x.reason?': '+x.reason:''):'';
-        const generalTxt=x.v===x.head
-          ?(x.second?'2ª general: '+x.second.price+' ('+esc(x.second.book)+') · edge '+fmtEdge(x.secondEdge):'Sin segunda casa')
-          :'Mejor general: '+x.v.price+' ('+esc(x.v.book)+') · edge '+fmtEdge(x.edge)+(x.second?' · 2ª: '+x.second.price+' ('+esc(x.second.book)+') · edge '+fmtEdge(x.secondEdge):'');
+        let generalTxt='';
+        if(!onlySpain){
+          generalTxt=x.v===x.head
+            ?(x.second?'2ª general: '+x.second.price+' ('+esc(x.second.book)+') · edge '+fmtEdge(x.secondEdge):'Sin segunda casa')
+            :'Mejor general: '+x.v.price+' ('+esc(x.v.book)+') · edge '+fmtEdge(x.edge)+(x.second?' · 2ª: '+x.second.price+' ('+esc(x.second.book)+') · edge '+fmtEdge(x.secondEdge):'');
+        }
         let spainTxt='';
         if(!x.bestSpain) spainTxt='Sin casa española en el feed';
         else if(x.head===x.bestSpain) spainTxt=x.secondSpain?'Confirmación España: '+x.secondSpain.price+' ('+esc(x.secondSpain.book)+') · edge '+fmtEdge(x.secondSpainEdge):'Sin segunda casa española en el feed';
         else spainTxt='Mejor española: '+x.bestSpain.price+' ('+esc(x.bestSpain.book)+') · edge '+fmtEdge(x.spainEdge)+(x.secondSpain?' · 2ª española: '+x.secondSpain.price+' ('+esc(x.secondSpain.book)+') · edge '+fmtEdge(x.secondSpainEdge):'');
-        const betfairTxt=(x.betfair&&x.head!==x.betfair&&x.v!==x.betfair&&x.second!==x.betfair)?' · Betfair EU: '+x.betfair.price+' · edge '+fmtEdge(x.betfairEdge)+' (comprobar .es)':'';
-        const refTxt=x.refPrice?' · referencia: '+x.refPrice:'';
-        const commissionTxt=x.head.exchange?' · edge tras comisión 2% aprox.':'';
-        const ageTxt=x.head.updated?' · cuota hace '+Math.max(0,Math.round((Date.now()-x.head.updated)/60000))+' min':'';
-        return '<div class="'+x.cls+'">'+esc(label)+': <b>'+x.head.price+'</b> ('+esc(x.head.book)+')'+edgeTxt+statusTxt+'<br><span class="muted">'+generalTxt+'<br>'+spainTxt+betfairTxt+refTxt+commissionTxt+ageTxt+'</span></div>';
+        const betfairTxt=(x.betfair&&x.head!==x.betfair)?'Betfair EU: '+x.betfair.price+' · edge '+fmtEdge(x.betfairEdge)+' (comprobar .es)':'';
+        const refTxt=x.refPrice?'referencia: '+x.refPrice:'';
+        const commissionTxt=x.head.exchange?'edge tras comisión 2% aprox.':'';
+        const ageTxt=x.head.updated?'cuota hace '+Math.max(0,Math.round((Date.now()-x.head.updated)/60000))+' min':'';
+        const details=[generalTxt,spainTxt,betfairTxt,[refTxt,commissionTxt,ageTxt].filter(Boolean).join(' · ')].filter(Boolean).join('<br>');
+        return '<div class="'+x.cls+'">'+esc(label)+': <b>'+x.head.price+'</b> ('+esc(x.head.book)+')'+edgeTxt+statusTxt+'<br><span class="muted">'+details+'</span></div>';
       }).join('');
-      return '<tr><td>'+esc(when)+'<br><b>'+esc(ev.home_team)+' - '+esc(ev.away_team)+'</b>'+(ref?'<br><span class="muted">Referencia: '+esc(ref.title)+'</span>':'')+'</td><td>'+txt+'</td></tr>';
+      return '<tr><td>'+esc(when)+'<br><span class="muted">'+esc(league)+'</span><br><b>'+esc(ev.home_team)+' - '+esc(ev.away_team)+'</b>'+(ref?'<br><span class="muted">Referencia: '+esc(ref.title)+'</span>':'')+'</td><td>'+txt+'</td></tr>';
     }).filter(Boolean).join('');
-    el.innerHTML='<p class="muted">Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s · <b>Resumen: '+greenCount+' verdes · '+warnCount+' revisar · '+analysed.length+' partidos</b>. La primera cuota de cada fila es la mejor española del feed si existe. Verde: edge 3-12% y otra casa española también 3% o más. Betfair sale ámbar porque el feed europeo puede no coincidir con la liquidez española. Comprueba siempre la cuota exacta en la casa .es.</p>'+(rows?'<table>'+rows+'</table>':'<p class="warn">Sin filas accionables España/Betfair con edge 3% o más.</p>');
+    el.innerHTML='<p class="muted">'+esc(meta)+' · <b>Resumen: '+greenCount+' verdes · '+warnCount+' revisar · '+visibleCount+' filas visibles · '+analysed.length+' partidos</b>. Verde: edge 3-12% y otra casa española también 3% o más. Betfair sale ámbar porque el feed europeo puede no coincidir con la liquidez española. Comprueba siempre la cuota exacta en la casa .es.</p>'+(rows?'<table>'+rows+'</table>':'<p class="warn">Sin filas accionables España/Betfair con edge 3% o más.</p>');
+}
+function toggleSpain(){if(lastAnalysed) renderOdds(lastAnalysed,lastMeta);}
+async function loadOdds(force=0){
+  const el=document.getElementById('odds');el.textContent='Cargando…';
+  try{
+    const key=document.getElementById('league').value;
+    const extra=key.startsWith('extra:');
+    const path=extra?('/api/extra-odds?league='+encodeURIComponent(key)+(force?'&force=1':'')):('/api/odds?league='+key+(force?'&force=1':''));
+    const res=await api(path);
+    lastAnalysed=analyseOdds(res.data||[],leagueLabel(key),extra);
+    lastMeta='Fuente: '+res.source+' · antigüedad '+res.age_seconds+'s · '+leagueLabel(key)+(extra?' · segunda fuente, posible retraso':'');
+    renderOdds(lastAnalysed,lastMeta);
   }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
+}
+async function scanOdds(group){
+  const keys=SCAN_GROUPS[group]||[];
+  if(!confirm('Escanear '+keys.length+' competiciones puede gastar hasta '+keys.filter(k=>!k.startsWith('extra:')).length+' llamadas de la fuente principal si están en temporada y sin caché. Las extra comparten 1 llamada. ¿Seguir?')) return;
+  const el=document.getElementById('odds');
+  let active=null;
+  try{
+    const sports=await api('/api/odds-sports');
+    active=new Set((sports.data||[]).filter(x=>x&&x.active!==false).map(x=>x.key));
+    if(!active.size) active=null;
+  }catch(e){active=null;}
+  const todo=keys.filter(k=>k.startsWith('extra:')||!active||active.has(k));
+  const skipped=keys.length-todo.length;
+  let analysed=[],errors=0,fromCache=0,fromApi=0,extraDone=false;
+  for(let i=0;i<todo.length;i++){
+    const key=todo[i], extra=key.startsWith('extra:');
+    el.innerHTML='<p class="muted">Escaneando '+(i+1)+'/'+todo.length+': '+esc(leagueLabel(key))+'…</p>';
+    try{
+      const res=await api(extra?('/api/extra-odds?league='+encodeURIComponent(key)):('/api/odds?league='+key));
+      if(res.source==='cache') fromCache++; else if(extra){ if(!extraDone){fromApi++; extraDone=true;} } else fromApi++;
+      analysed=analysed.concat(analyseOdds(res.data||[],leagueLabel(key),extra));
+    }catch(e){errors++;}
+  }
+  analysed.sort((a,b)=>b.maxScore-a.maxScore);
+  lastAnalysed=analysed;
+  lastMeta='Escaneo '+group+': '+todo.length+' competiciones'+(skipped?' · '+skipped+' fuera de temporada saltadas':'')+' · '+fromApi+' llamadas nuevas · '+fromCache+' desde caché'+(errors?' · '+errors+' sin datos':'');
+  renderOdds(lastAnalysed,lastMeta);
+  loadStatus(0);
 }
 async function loadStandings(){
   const el=document.getElementById('standings');el.textContent='Cargando…';
