@@ -30,7 +30,11 @@ KEYS = {
     "sportmonks": os.getenv("SPORTMONKS_TOKEN", ""),
     "footballOdds": os.getenv("FOOTBALL_ODDS_API_KEY", "demo"),
     "oddsDirect": os.getenv("ODDS_DIRECT_KEY", "") or os.getenv("ODDSDIRECT_KEY", ""),
+    "oddsApiIo": os.getenv("ODDS_API_IO_KEY", "") or os.getenv("ODDS_API_IO_API_KEY", ""),
 }
+# Opcional: casas exactas ya seleccionadas en Odds-API.io, separadas por comas.
+# Si queda vacío, la app lee /bookmakers/selected y no pide casas no seleccionadas.
+ODDS_API_IO_BOOKMAKERS = [x.strip() for x in os.getenv("ODDS_API_IO_BOOKMAKERS", "").split(",") if x.strip()]
 # Topes locales prudentes para planes gratuitos; si pagas un plan, sube el tope
 # con variables de entorno sin tocar código (ej. CAP_ODDS_API=20000).
 def _cap_env(name, default):
@@ -41,8 +45,9 @@ def _cap_env(name, default):
 CAPS = {"apiFootball": _cap_env("CAP_API_FOOTBALL", 90), "oddsApi": _cap_env("CAP_ODDS_API", 450),
         "footballData": _cap_env("CAP_FOOTBALL_DATA", 500), "oddsPapi": _cap_env("CAP_ODDSPAPI", 240),
         "sportmonks": _cap_env("CAP_SPORTMONKS", 500), "footballOdds": _cap_env("CAP_FOOTBALL_ODDS", 400),
-        "statshubMcp": _cap_env("CAP_STATSHUB", 280), "oddsDirect": _cap_env("CAP_ODDS_DIRECT", 45000)}
-MONTHLY = {"oddsApi", "oddsPapi", "oddsDirect"}
+        "statshubMcp": _cap_env("CAP_STATSHUB", 280), "oddsDirect": _cap_env("CAP_ODDS_DIRECT", 450),
+        "oddsApiIo": _cap_env("CAP_ODDS_API_IO", 4500)}
+MONTHLY = {"oddsApi", "oddsPapi", "oddsDirect", "oddsApiIo"}
 LEAGUES = {
     'soccer_spain_la_liga': 'LaLiga',
     'soccer_spain_segunda_division': 'Segunda',
@@ -246,6 +251,19 @@ async def _fetch_json_inner(provider, url, headers=None, params=None, cost=1, ti
         if provider == "apiFootball" and "suspended" in r.text.lower():
             _API_FOOTBALL_SUSPENDED_UNTIL = time.time() + 6 * 3600
         detail = provider + " respondió HTTP " + str(r.status_code) + ": " + r.text[:300]
+        if provider == "oddsApiIo":
+            try:
+                err = r.json()
+                msg = err.get("error") or err.get("message") or err.get("detail") if isinstance(err, dict) else None
+                if isinstance(msg, dict):
+                    msg = msg.get("message") or msg.get("detail") or str(msg)
+                if msg:
+                    detail = "Odds-API.io HTTP " + str(r.status_code) + ": " + str(msg)
+                    retry_after = r.headers.get("retry-after")
+                    if retry_after:
+                        detail += " Retry-After=" + str(retry_after)
+            except Exception:
+                pass
         if provider == "oddsDirect":
             try:
                 err = (r.json().get("error") or {})
@@ -324,7 +342,7 @@ def normalize_football_data(data, notice=""):
 
 @app.get("/health")
 def health():
-    return {"ok": True, "version": 35, "scanRunning": bool(_SCAN_STATE.get("running"))}
+    return {"ok": True, "version": 37, "scanRunning": bool(_SCAN_STATE.get("running"))}
 
 @app.get("/api/status")
 async def status(request: Request, test: int = 0):
@@ -338,6 +356,7 @@ async def status(request: Request, test: int = 0):
         "sportmonks": ("https://api.sportmonks.com/v3/football/leagues", {}, {"api_token": KEYS["sportmonks"]}, 1),
         "footballOdds": ("https://footballoddsapi.com/v1/leagues", {"X-Api-Key": KEYS["footballOdds"]}, {}, 1),
         "oddsDirect": ("https://oddsdirect.dev/api/football/competitions", {"X-API-Key": KEYS["oddsDirect"]}, {}, 1),
+        "oddsApiIo": ("https://api.odds-api.io/v3/outrights", {}, {"apiKey": KEYS["oddsApiIo"], "sport": "football", "league": "spain-laliga", "kind": "season", "status": "pending,live"}, 1),
     }
     for provider in KEYS:
         item = {"configured": bool(KEYS[provider]), "usage": usage_count(provider), "cap": CAPS[provider], "period": period_for(provider),
@@ -354,6 +373,10 @@ async def status(request: Request, test: int = 0):
             if provider == "apiFootball" and time.time() < _API_FOOTBALL_SUSPENDED_UNTIL:
                 item["suspended"] = True
                 item["test"] = "cuenta suspendida: se ignora 6 h y se usa Football-Data/StatsHub"
+        if provider == "oddsApiIo":
+            item["env"] = "ODDS_API_IO_KEY"
+            item["addon"] = "outrights"
+            item["bookmakersEnv"] = len(ODDS_API_IO_BOOKMAKERS)
         quota = _quota_real(provider)
         if quota:
             item["remainingReal"] = quota.get("remaining")
@@ -370,8 +393,8 @@ async def status(request: Request, test: int = 0):
                        "test": "importador por URL match_live; puede bloquear la IP del servidor"}
     return out
 
-# --- OddsDirect (Bet365 .com) en modo prueba V35 ---
-# No alimenta picks todavia: primero se contrasta contra bet365.es.
+# --- OddsDirect (Bet365 .com) V38: todos los mercados, sin 1X2 ---
+# Alimenta picks diarios y alertas. La cuota se confirma siempre en bet365.es.
 _ODDSDIRECT_BASE = "https://oddsdirect.dev/api"
 
 def _oddsdirect_headers():
@@ -610,10 +633,667 @@ async def oddsdirect_sample(request: Request, force: int = 0):
                 "elapsedSeconds": round(time.time() - started, 1),
                 "usage": usage_count("oddsDirect"), "cap": CAPS["oddsDirect"],
                 "remainingReal": quota.get("remaining"),
-                "note": "Modo prueba: todavia no alimenta picks. Compara estas cuotas con bet365.es en el mismo partido y mercado."}
+                "note": "V38: todos los mercados OddsDirect alimentan picks diarios y alertas, sin 1X2. Confirma siempre la cuota exacta en bet365.es."}
     except HTTPException as e:
         return {"configured": True, "error": e.detail, "steps": steps,
                 "usage": usage_count("oddsDirect"), "cap": CAPS["oddsDirect"]}
+
+
+# --- V38: OddsDirect todos los mercados -> picks diarios/alertas (sin 1X2) ---
+_OD_MARKET_LABELS = {
+    "both_teams_to_score": "Ambos marcan", "both_teams_cards": "Ambos equipos tarjeta",
+    "double_chance": "Doble oportunidad", "draw_no_bet": "Empate no válido",
+    "handicap_2way": "Hándicap asiático", "handicap_result": "Hándicap europeo",
+    "correct_score": "Marcador exacto", "winning_margin": "Margen de victoria",
+    "goals_range": "Rango de goles", "team_goals_range": "Rango goles equipo",
+    "result_goals_range": "Resultado y rango goles",
+    "double_chance_goals_range": "Doble oportunidad y rango goles",
+    "team_score_either": "Equipo marca en alguna mitad",
+    "team_match_bet": "Especial equipo", "team_special": "Especial equipo",
+    "player_either": "Especial jugador", "player_score_or_assist": "Jugador gol o asistencia",
+    "player_shot_type": "Tipo tiro jugador",
+}
+_OD_METRIC_LABELS = {
+    "goals": "Goles", "corners": "Córners", "cards": "Tarjetas",
+    "yellow_cards": "Amarillas", "red_cards": "Rojas", "shots": "Tiros",
+    "shots_on_target": "Tiros a puerta", "fouls": "Faltas", "fouled": "Faltas recibidas",
+    "tackles": "Entradas", "offsides": "Fueras de juego", "passes": "Pases",
+    "crosses": "Centros", "saves": "Paradas", "throw_ins": "Saques de banda",
+    "goal_kicks": "Saques de meta", "free_kicks": "Tiros libres",
+    "clearances": "Despejes", "interceptions": "Intercepciones",
+    "assists": "Asistencias",
+}
+_OD_DISPERSION = {"goals": 999, "corners": 28, "cards": 10, "yellow_cards": 10,
+                  "red_cards": 3, "shots": 18, "shots_on_target": 12, "fouls": 22,
+                  "fouled": 18, "tackles": 28, "offsides": 8, "passes": 90,
+                  "crosses": 22, "saves": 11, "throw_ins": 38, "goal_kicks": 20,
+                  "free_kicks": 28, "clearances": 38, "interceptions": 22, "assists": 4}
+
+def _od_entity_name(value):
+    if isinstance(value, dict):
+        return str(value.get("name") or value.get("title") or value.get("player") or value.get("team") or "")
+    return str(value or "")
+
+def _od_norm_text(value):
+    text = unicodedata.normalize("NFKD", str(value or "")).encode("ascii", "ignore").decode().lower()
+    return re.sub(r"[^a-z0-9]+", " ", text).strip()
+
+def _od_metric_for_row(row):
+    key = str(row.get("market_key") or "").lower()
+    text = key + " " + _od_norm_text(row.get("market"))
+    checks = [
+        ("shots_on_target", ["shots_on_target", "shots on target", "shot on target"]),
+        ("throw_ins", ["throw_ins", "throw ins", "throw in"]),
+        ("goal_kicks", ["goal_kicks", "goal kicks", "goal kick"]),
+        ("free_kicks", ["free_kicks", "free kicks", "free kick"]),
+        ("yellow_cards", ["yellow_cards", "yellow cards", "yellow card"]),
+        ("red_cards", ["red_cards", "red cards", "red card"]),
+        ("fouled", ["player_fouled", "fouled", "fouls won", "fouls drawn"]),
+        ("shots", ["shots", "shot"]),
+        ("corners", ["corners", "corner"]),
+        ("cards", ["cards", "card", "bookings", "booking"]),
+        ("tackles", ["tackles", "tackle"]),
+        ("offsides", ["offsides", "offside"]),
+        ("passes", ["passes", "pass"]),
+        ("crosses", ["crosses", "cross"]),
+        ("saves", ["saves", "save"]),
+        ("clearances", ["clearances", "clearance"]),
+        ("interceptions", ["interceptions", "interception"]),
+        ("fouls", ["fouls", "foul"]),
+        ("assists", ["assists", "assist"]),
+        ("goals", ["goals", "goal", "score"]),
+    ]
+    for metric, needles in checks:
+        if any(n in text for n in needles):
+            return metric
+    return None
+
+def _od_market_label(row):
+    key = str(row.get("market_key") or "").lower()
+    if key in _OD_MARKET_LABELS:
+        return _OD_MARKET_LABELS[key]
+    metric = _od_metric_for_row(row)
+    if metric:
+        base = _OD_METRIC_LABELS.get(metric, metric)
+        if row.get("player"):
+            return base + " jugador"
+        if row.get("team"):
+            return base + " equipo"
+        return base
+    raw = str(row.get("market") or key or "Mercado").strip()
+    return raw[:60]
+
+def _od_selection_kind(row):
+    name = _od_norm_text(row.get("name"))
+    if re.match(r"^(over|mas de|more than)\b", name) or name.startswith("+"):
+        return "over"
+    if re.match(r"^(under|menos de|less than)\b", name):
+        return "under"
+    if re.match(r"^(exactly|exacto|exact)\b", name):
+        return "exact"
+    if name in {"yes", "si"}:
+        return "yes"
+    if name == "no":
+        return "no"
+    line = row.get("line")
+    if line is not None and abs(line - round(line)) < 1e-9 and name == str(int(round(line))):
+        return "exact"
+    return "other"
+
+def _od_group_rows(rows):
+    groups = {}
+    no_line_keys = {"double_chance", "draw_no_bet", "handicap_2way", "handicap_result",
+                    "winning_margin", "correct_score", "goals_range", "team_goals_range",
+                    "result_goals_range", "double_chance_goals_range", "team_match_bet",
+                    "team_special", "player_either"}
+    for row in rows or []:
+        key = str(row.get("market_key") or "").lower()
+        label_norm = _od_norm_text(row.get("market"))
+        # Regla del usuario: el 1X2 queda fuera siempre.
+        if key in {"match_result", "1x2", "moneyline", "match_winner"} or label_norm in {"match result", "1x2", "full time result"}:
+            continue
+        kind = _od_selection_kind(row)
+        line_key = None if key in no_line_keys else row.get("line")
+        if kind in {"yes", "no"} and key not in {"both_teams_to_score", "both_teams_cards", "team_score_either"}:
+            line_key = row.get("line")
+        group_key = (key or label_norm, label_norm, _od_norm_text(_od_entity_name(row.get("team"))),
+                     _od_norm_text(_od_entity_name(row.get("player"))), line_key)
+        groups.setdefault(group_key, []).append(row)
+    out = []
+    for group_key, items in groups.items():
+        dedup = {}
+        for row in items:
+            sel_key = (_od_norm_text(row.get("name")), row.get("line"))
+            if sel_key not in dedup or row["odds"] > dedup[sel_key]["odds"]:
+                dedup[sel_key] = row
+        out.append((group_key, list(dedup.values())))
+    return out
+
+def _od_team_side(name, ctx):
+    if not name:
+        return None
+    if _team_match_score(ctx.get("home") or "", name) >= 0.62:
+        return "home"
+    if _team_match_score(ctx.get("away") or "", name) >= 0.62:
+        return "away"
+    return None
+
+def _od_metric_values(stats, metric):
+    return (((stats or {}).get("statshub") or {}).get("metrics") or {}).get(metric) or {}
+
+def _od_lambda(ctx, metric, team_name=None, player_name=None):
+    if not metric:
+        return None
+    if player_name:
+        item = (ctx.get("player_stats") or {}).get(_od_norm_text(player_name) + "|" + metric)
+        return _num((item or {}).get("average")) if item else None
+    home_v = _od_metric_values(ctx.get("home_stats"), metric)
+    away_v = _od_metric_values(ctx.get("away_stats"), metric)
+    side = _od_team_side(team_name, ctx) if team_name else None
+    if side:
+        own = home_v if side == "home" else away_v
+        opp = away_v if side == "home" else home_v
+        if _num(own.get("for")) is not None and _num(opp.get("against")) is not None:
+            return (own["for"] + opp["against"]) / 2
+        return _num(own.get("for"))
+    combined = ((ctx.get("combined") or {}).get(metric) or {})
+    if _num(combined.get("total")) is not None:
+        return combined["total"]
+    vals = [home_v.get("for"), away_v.get("against"), away_v.get("for"), home_v.get("against")]
+    if all(_num(v) is not None for v in vals):
+        return sum(vals) / 2
+    if _num(home_v.get("for")) is not None and _num(away_v.get("for")) is not None:
+        return home_v["for"] + away_v["for"]
+    totals = [v for v in (home_v.get("total"), away_v.get("total")) if _num(v) is not None]
+    return sum(totals) / len(totals) if totals else None
+
+def _od_over_prob(lam, line, metric):
+    if lam is None or line is None or lam <= 0:
+        return None
+    r = _OD_DISPERSION.get(metric, 20)
+    return _poisson_over(lam, line) if r >= 900 else _nb_over(lam, line, r)
+
+def _od_parse_range(text):
+    raw = _od_norm_text(text)
+    m = re.search(r"\b(\d+)\s+(?:or more|mas|plus)\b", raw) or re.search(r"\b(\d+)\s*\+", str(text or ""))
+    if m:
+        return int(m.group(1)), None
+    m = re.search(r"\b(\d+)\s*(?:-|to|a)\s*(\d+)\b", str(text or ""))
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    m = re.search(r"\b(?:exactly|exacto|exact)?\s*(\d+)\b", raw)
+    if m and ("range" in raw or "exact" in raw or re.fullmatch(r"\d+", raw)):
+        value = int(m.group(1))
+        return value, value
+    return None
+
+def _od_range_prob(lam, bounds, metric="goals"):
+    if lam is None or not bounds:
+        return None
+    lo, hi = bounds
+    p_lo = _od_over_prob(lam, lo - 0.5, metric) if lo > 0 else 1.0
+    p_hi = _od_over_prob(lam, hi + 0.5, metric) if hi is not None else 0.0
+    return _clamp(p_lo - p_hi, 0, 1)
+
+def _od_matrix_prob(ctx, predicate):
+    matrix = ctx.get("matrix")
+    if not matrix:
+        return None
+    return _clamp(sum(matrix[h][a] for h in range(11) for a in range(11) if predicate(h, a)), 0, 1)
+
+def _od_side_from_text(text, ctx):
+    raw = _od_norm_text(text)
+    if raw in {"1x", "home or draw"} or (_od_norm_text(ctx.get("home")) in raw and "draw" in raw):
+        return "home_draw"
+    if raw in {"x2", "away or draw"} or (_od_norm_text(ctx.get("away")) in raw and "draw" in raw):
+        return "away_draw"
+    if raw in {"12", "home or away"} or (_od_norm_text(ctx.get("home")) in raw and _od_norm_text(ctx.get("away")) in raw):
+        return "home_away"
+    if raw in {"x", "draw", "empate", "tie"}:
+        return "draw"
+    home_norm, away_norm = _od_norm_text(ctx.get("home")), _od_norm_text(ctx.get("away"))
+    if home_norm and home_norm in raw:
+        return "home"
+    if away_norm and away_norm in raw:
+        return "away"
+    if "home" in raw or raw == "1":
+        return "home"
+    if "away" in raw or raw == "2":
+        return "away"
+    if "draw" in raw or "empate" in raw:
+        return "draw"
+    return None
+
+def _od_signed_line(row):
+    m = re.search(r"([+-]\d+(?:[.,]\d+)?)", str(row.get("name") or ""))
+    if m:
+        return float(m.group(1).replace(",", "."))
+    return row.get("line")
+
+def _od_yes_prob(row, ctx):
+    key = str(row.get("market_key") or "").lower()
+    team_name = _od_entity_name(row.get("team"))
+    player_name = _od_entity_name(row.get("player"))
+    if key == "both_teams_to_score":
+        return _od_matrix_prob(ctx, lambda h, a: h > 0 and a > 0)
+    if key == "both_teams_cards":
+        lh = _od_lambda(ctx, "cards", ctx.get("home"))
+        la = _od_lambda(ctx, "cards", ctx.get("away"))
+        if lh is None or la is None:
+            return None
+        return (1 - math.exp(-lh)) * (1 - math.exp(-la))
+    if key == "team_score_either":
+        side = _od_team_side(team_name or row.get("name"), ctx)
+        lam = ctx.get("lh") if side == "home" else ctx.get("la") if side == "away" else None
+        if lam is None:
+            return None
+        p_half = 1 - math.exp(-lam / 2)
+        return 1 - (1 - p_half) ** 2
+    metric = _od_metric_for_row(row)
+    lam = _od_lambda(ctx, metric, team_name or None, player_name or None)
+    line = row.get("line")
+    if line is None:
+        line = 0.5
+    return _od_over_prob(lam, line, metric)
+
+def _od_model_prob(row, ctx):
+    key = str(row.get("market_key") or "").lower()
+    name = str(row.get("name") or "")
+    raw = _od_norm_text(name + " " + str(row.get("market") or ""))
+    team_name = _od_entity_name(row.get("team"))
+    player_name = _od_entity_name(row.get("player"))
+    kind = _od_selection_kind(row)
+    if kind == "yes":
+        return _od_yes_prob(row, ctx)
+    if kind == "no":
+        p = _od_yes_prob(row, ctx)
+        return 1 - p if p is not None else None
+    if key == "double_chance":
+        side = _od_side_from_text(name, ctx)
+        return {"home_draw": _od_matrix_prob(ctx, lambda h, a: h >= a),
+                "away_draw": _od_matrix_prob(ctx, lambda h, a: a >= h),
+                "home_away": _od_matrix_prob(ctx, lambda h, a: h != a)}.get(side)
+    if key == "draw_no_bet":
+        side = _od_team_side(team_name or name, ctx) or _od_side_from_text(name, ctx)
+        win = _od_matrix_prob(ctx, lambda h, a: h > a) if side == "home" else _od_matrix_prob(ctx, lambda h, a: a > h) if side == "away" else None
+        draw = _od_matrix_prob(ctx, lambda h, a: h == a)
+        return win / (win + (1 - win - draw)) if win is not None and draw is not None and win + (1 - win - draw) > 0 else None
+    if key in {"handicap_2way", "handicap_result"}:
+        side = _od_team_side(team_name or name, ctx) or _od_side_from_text(name, ctx)
+        line = _od_signed_line(row)
+        if line is None:
+            return None
+        if side == "draw":
+            return _od_matrix_prob(ctx, lambda h, a: abs((h - a) + line) < 1e-9)
+        if side == "home":
+            return _od_matrix_prob(ctx, lambda h, a: (h - a) + line > 0.25) if key == "handicap_2way" else _od_matrix_prob(ctx, lambda h, a: (h - a) + line > 0)
+        if side == "away":
+            return _od_matrix_prob(ctx, lambda h, a: (a - h) + line > 0.25) if key == "handicap_2way" else _od_matrix_prob(ctx, lambda h, a: (a - h) + line > 0)
+        return None
+    if key == "correct_score":
+        m = re.search(r"\b(\d+)\s*[-:]\s*(\d+)\b", name)
+        if not m or not ctx.get("matrix"):
+            return None
+        h, a = int(m.group(1)), int(m.group(2))
+        return ctx["matrix"][h][a] if h < 11 and a < 11 else None
+    if key == "winning_margin":
+        side = _od_team_side(team_name or name, ctx) or _od_side_from_text(name, ctx)
+        if side == "draw" or "draw" in raw:
+            return _od_matrix_prob(ctx, lambda h, a: h == a)
+        bounds = _od_parse_range(name)
+        if not bounds or side not in {"home", "away"}:
+            return None
+        lo, hi = bounds
+        if side == "home":
+            return _od_matrix_prob(ctx, lambda h, a: h - a >= lo and (hi is None or h - a <= hi))
+        return _od_matrix_prob(ctx, lambda h, a: a - h >= lo and (hi is None or a - h <= hi))
+    if key in {"goals_range", "team_goals_range", "result_goals_range", "double_chance_goals_range"}:
+        bounds = _od_parse_range(name)
+        if not bounds:
+            return None
+        lo, hi = bounds
+        if key == "goals_range":
+            return _od_range_prob((ctx.get("lh") or 0) + (ctx.get("la") or 0) if ctx.get("lh") is not None else None, bounds)
+        if key == "team_goals_range":
+            side = _od_team_side(team_name or name, ctx)
+            lam = ctx.get("lh") if side == "home" else ctx.get("la") if side == "away" else None
+            return _od_range_prob(lam, bounds)
+        side = _od_side_from_text(name, ctx)
+        if key == "double_chance_goals_range":
+            pred = {"home_draw": lambda h, a: h >= a, "away_draw": lambda h, a: a >= h,
+                    "home_away": lambda h, a: h != a}.get(side)
+        else:
+            pred = {"home": lambda h, a: h > a, "away": lambda h, a: a > h,
+                    "draw": lambda h, a: h == a}.get(side)
+        if not pred:
+            return None
+        return _od_matrix_prob(ctx, lambda h, a: pred(h, a) and h + a >= lo and (hi is None or h + a <= hi))
+    if key == "player_score_or_assist" or ("score or assist" in raw and player_name):
+        goals = _od_lambda(ctx, "goals", None, player_name)
+        assists = _od_lambda(ctx, "assists", None, player_name)
+        if goals is None and assists is None:
+            return None
+        return 1 - math.exp(-((goals or 0) + (assists or 0)))
+    if key in {"team_match_bet", "team_special", "player_either", "player_shot_type", "player_fouls_cards"}:
+        side = _od_team_side(team_name or name, ctx)
+        lam_team = ctx.get("lh") if side == "home" else ctx.get("la") if side == "away" else None
+        lam_opp = ctx.get("la") if side == "home" else ctx.get("lh") if side == "away" else None
+        if "clean sheet" in raw and lam_opp is not None:
+            return math.exp(-lam_opp)
+        if "score first" in raw and lam_team is not None and lam_opp is not None:
+            return lam_team / (lam_team + lam_opp) * (1 - math.exp(-(lam_team + lam_opp)))
+        if ("win either half" in raw or "win a half" in raw) and ctx.get("lh") is not None:
+            half = _score_matrix(ctx["lh"] / 2, ctx["la"] / 2)
+            p = sum(half[h][a] for h in range(11) for a in range(11) if (h > a if side == "home" else a > h))
+            return 1 - (1 - p) ** 2
+        if "win both halves" in raw and ctx.get("lh") is not None:
+            half = _score_matrix(ctx["lh"] / 2, ctx["la"] / 2)
+            p = sum(half[h][a] for h in range(11) for a in range(11) if (h > a if side == "home" else a > h))
+            return p ** 2
+        metric = _od_metric_for_row(row)
+        lam = _od_lambda(ctx, metric, team_name or None, player_name or None)
+        line = row.get("line") if row.get("line") is not None else 0.5
+        return _od_over_prob(lam, line, metric)
+    return None
+
+def _od_build_context(fixture, home_stats, away_stats, player_stats=None):
+    home = _od_name(fixture.get("home_team"))
+    away = _od_name(fixture.get("away_team"))
+    home_out = _merge_statshub_team({}, home_stats) if home_stats else {}
+    away_out = _merge_statshub_team({}, away_stats) if away_stats else {}
+    combined = _combined_statshub(home_out, away_out)
+    ctx = {"home": home, "away": away, "home_stats": home_out, "away_stats": away_out,
+           "combined": combined, "player_stats": player_stats or {}}
+    home_goals = _od_metric_values(home_out, "goals")
+    away_goals = _od_metric_values(away_out, "goals")
+    lh = la = None
+    if _num(home_goals.get("for")) is not None and _num(away_goals.get("against")) is not None:
+        lh = (home_goals["for"] + away_goals["against"]) / 2
+    if _num(away_goals.get("for")) is not None and _num(home_goals.get("against")) is not None:
+        la = (away_goals["for"] + home_goals["against"]) / 2
+    home_xg = _od_metric_values(home_out, "xg")
+    away_xg = _od_metric_values(away_out, "xg")
+    if lh is not None and _num(home_xg.get("for")) is not None and _num(away_xg.get("against")) is not None:
+        lh = 0.7 * lh + 0.3 * ((home_xg["for"] + away_xg["against"]) / 2)
+    if la is not None and _num(away_xg.get("for")) is not None and _num(home_xg.get("against")) is not None:
+        la = 0.7 * la + 0.3 * ((away_xg["for"] + home_xg["against"]) / 2)
+    ctx["lh"] = _clamp(lh, 0.15, 3.8) if lh is not None else None
+    ctx["la"] = _clamp(la, 0.15, 3.8) if la is not None else None
+    ctx["matrix"] = _score_matrix(ctx["lh"], ctx["la"]) if ctx["lh"] is not None and ctx["la"] is not None else None
+    metrics_count = len(((home_out.get("statshub") or {}).get("metrics") or {})) + len(((away_out.get("statshub") or {}).get("metrics") or {}))
+    source = str(((home_out.get("statshub") or {}).get("source") or (away_out.get("statshub") or {}).get("source") or ""))
+    ctx["quality"] = _clamp(0.35 + min(metrics_count, 24) / 60 + (0.12 if "MCP" in source else 0.05 if source else 0), 0.3, 0.92)
+    ctx["source"] = source or "StatsHub"
+    return ctx
+
+def _od_analyse_fixture(fixture, rows, ctx):
+    fid = str(fixture.get("fixture_id") or fixture.get("id") or "")
+    comp = fixture.get("competition") or {}
+    league = _od_name(comp)
+    slug = str(comp.get("slug") or "").lower() if isinstance(comp, dict) else ""
+    kickoff = _parse_dt(fixture.get("kickoff"))
+    picks, modelled_groups, modelled_keys = [], 0, set()
+    now_ms = int(time.time() * 1000)
+    for _group_key, items in _od_group_rows(rows):
+        if not items:
+            continue
+        kinds = [_od_selection_kind(r) for r in items]
+        selections = []
+        if "over" in kinds and "under" in kinds:
+            over = next(r for r in items if _od_selection_kind(r) == "over")
+            under = next(r for r in items if _od_selection_kind(r) == "under")
+            exact = next((r for r in items if _od_selection_kind(r) == "exact"), None)
+            line = over.get("line") if over.get("line") is not None else under.get("line")
+            if line is None:
+                continue
+            if abs(line - round(line)) < 1e-9 and not exact:
+                continue
+            metric = _od_metric_for_row(over)
+            lam = _od_lambda(ctx, metric, _od_entity_name(over.get("team")) or None,
+                             _od_entity_name(over.get("player")) or None)
+            p_over = _od_over_prob(lam, line, metric)
+            if p_over is None:
+                continue
+            if exact:
+                p_exact = _clamp((_od_over_prob(lam, line - 0.5, metric) or 0) - (_od_over_prob(lam, line + 0.5, metric) or 0), 0, 1)
+                selections = [(over, p_over, lam), (exact, p_exact, lam), (under, _clamp(1 - p_over - p_exact, 0, 1), lam)]
+            else:
+                selections = [(over, p_over, lam), (under, 1 - p_over, lam)]
+        elif "yes" in kinds and "no" in kinds:
+            yes = next(r for r in items if _od_selection_kind(r) == "yes")
+            no = next(r for r in items if _od_selection_kind(r) == "no")
+            p_yes = _od_yes_prob(yes, ctx)
+            if p_yes is None:
+                continue
+            metric = _od_metric_for_row(yes)
+            lam = _od_lambda(ctx, metric, _od_entity_name(yes.get("team")) or None,
+                             _od_entity_name(yes.get("player")) or None)
+            selections = [(yes, p_yes, lam), (no, 1 - p_yes, lam)]
+        else:
+            if len(items) < 2 or len(items) > 40:
+                continue
+            modelled = []
+            for row in items:
+                prob = _od_model_prob(row, ctx)
+                if prob is None:
+                    modelled = None
+                    break
+                modelled.append((row, prob, None))
+            if not modelled:
+                continue
+            total_model = sum(p for _r, p, _l in modelled)
+            if not (0.8 <= total_model <= 1.2):
+                continue
+            selections = [(r, p / total_model, lam) for r, p, lam in modelled]
+        if len(selections) < 2:
+            continue
+        overround = sum(1 / r["odds"] for r, _p, _l in selections)
+        if overround < 0.98 or overround > 1.35:
+            continue
+        modelled_groups += 1
+        modelled_keys.add(str(items[0].get("market_key") or items[0].get("market") or ""))
+        for index, (row, model_prob, lam) in enumerate(selections):
+            fair = (1 / row["odds"]) / overround
+            quality = ctx.get("quality", 0.5)
+            if row.get("player"):
+                quality = min(quality, 0.68)
+            calibrated = _calibrate_prob_server(fair, model_prob, _od_market_label(row), quality)
+            calibrated_edge = calibrated * row["odds"] - 1
+            if calibrated < 0.55 and calibrated_edge < 0.015:
+                continue
+            margin = overround - 1
+            passes = (calibrated >= 0.65 and calibrated <= 0.92 and fair >= 0.58 and
+                      0.03 <= calibrated_edge <= 0.12 and 1.10 <= row["odds"] <= 2.10 and overround <= 1.16)
+            status = "MODELO" if passes else "CERCA" if calibrated >= 0.60 and calibrated_edge >= 0.015 else "SIN VALUE"
+            cls = "warn" if status in {"MODELO", "CERCA"} else "muted"
+            market_label = _od_market_label(row)
+            entity = _od_entity_name(row.get("player")) or _od_entity_name(row.get("team"))
+            selection_name = str(row.get("name") or "").strip()
+            if row.get("line") is not None and _od_selection_kind(row) in {"over", "under", "exact"} and str(row["line"]) not in selection_name:
+                selection_name += " " + ("%g" % row["line"])
+            selection = market_label + (": " + entity if entity and _od_norm_text(entity) not in _od_norm_text(selection_name) else "") + " " + selection_name
+            metric = _od_metric_for_row(row)
+            correlation = metric or ("goles" if any(x in str(row.get("market_key") or "") for x in ["goal", "score", "handicap", "double", "margin"]) else str(row.get("market_key") or market_label))
+            score = (72 if status == "MODELO" else 48 if status == "CERCA" else 10)
+            score += min(max(calibrated_edge, 0), 0.12) * 220 + calibrated * 10 + quality * 5
+            score -= max(0, margin - 0.06) * 90
+            if row.get("player"):
+                score -= 4
+            notes = ["OddsDirect todos los mercados, sin 1X2", "StatsHub " + str(ctx.get("source") or "")]
+            if lam is not None:
+                notes.append("media modelo %.2f" % lam)
+            if ctx.get("lh") is not None:
+                notes.append("goles esperados %.2f - %.2f" % (ctx["lh"], ctx["la"]))
+            notes.append("margen mercado %.1f%%" % (margin * 100))
+            picks.append({
+                "id": "od:%s|%s|%s|%s" % (fid, row.get("market_key"), _od_norm_text(entity), _od_norm_text(selection_name)),
+                "eventId": "od:" + fid, "match": ctx["home"] + " - " + ctx["away"],
+                "home": ctx["home"], "away": ctx["away"], "league": league,
+                "leagueKey": "oddsdirect:" + slug, "date": kickoff.isoformat() if kickoff else "",
+                "market": market_label, "marketKey": str(row.get("market_key") or ""),
+                "point": row.get("line"), "side": "A" if index == 0 else "B",
+                "selection": selection, "label": selection_name, "fair": fair,
+                "modelProb": model_prob, "calibratedProb": calibrated,
+                "calibratedEdge": calibrated_edge, "ownEdge": model_prob * row["odds"] - 1,
+                "modelQuality": quality, "price": row["odds"], "effectivePrice": row["odds"],
+                "book": "Bet365 (OddsDirect .com, confirmar .es)", "bookKey": "bet365_es",
+                "updated": now_ms, "edge": fair * row["odds"] - 1,
+                "spainEdge": fair * row["odds"] - 1, "secondSpainEdge": None,
+                "betfairEdge": None, "generalEdge": fair * row["odds"] - 1,
+                "status": status, "reason": "Todos los mercados OddsDirect con StatsHub; confirma cuota exacta en bet365.es",
+                "cls": cls, "score": score, "fairPrice": 1 / calibrated if calibrated else None,
+                "minPrice": _ceil_cent(1.02 / calibrated) if calibrated else None,
+                "refBook": "Bet365.com sin margen", "confidence": 0.68 if row.get("player") else 0.8,
+                "correlationGroup": correlation, "source": "oddsDirect",
+                "overround": overround, "margin": margin, "lambda": lam,
+                "strongModel": {"lh": ctx.get("lh"), "la": ctx.get("la"),
+                                "total": (ctx.get("lh") or 0) + (ctx.get("la") or 0) if ctx.get("lh") is not None else None,
+                                "quality": quality, "notes": notes},
+                "offersSummary": [{"key": "bet365_es", "book": "Bet365", "price": row["odds"],
+                                   "effective": row["odds"], "updated": now_ms}],
+            })
+    picks.sort(key=lambda p: p.get("score") or 0, reverse=True)
+    return picks, {"modelledGroups": modelled_groups, "modelledMarketKeys": sorted(modelled_keys)}
+
+def _od_player_candidates(rows, limit=4):
+    out, seen = [], set()
+    for _key, items in _od_group_rows(rows):
+        kinds = [_od_selection_kind(r) for r in items]
+        if not (("over" in kinds and "under" in kinds) or ("yes" in kinds and "no" in kinds)):
+            continue
+        overround = sum(1 / r["odds"] for r in items if _od_selection_kind(r) in {"over", "under", "exact", "yes", "no"})
+        if overround <= 0 or overround > 1.2:
+            continue
+        for row in items:
+            player = _od_entity_name(row.get("player"))
+            metric = _od_metric_for_row(row)
+            if not player or not metric:
+                continue
+            fair = (1 / row["odds"]) / overround
+            if fair < 0.50 or not (1.10 <= row["odds"] <= 2.40):
+                continue
+            key = _od_norm_text(player) + "|" + metric
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append((fair, player, metric))
+    out.sort(reverse=True)
+    return [(player, metric) for _fair, player, metric in out[:limit]]
+
+async def _oddsdirect_daily_picks(force=0, limit=6):
+    if not KEYS.get("oddsDirect"):
+        return {"configured": False, "picks": [], "fixturesChecked": 0,
+                "message": "Falta ODDS_DIRECT_KEY en Render"}
+    limit = max(1, min(int(limit or 6), 8))
+    quota = _quota_real("oddsDirect")
+    remaining = quota.get("remaining")
+    if remaining is not None and remaining <= 12 and not force:
+        return {"configured": True, "picks": [], "fixturesChecked": 0, "remainingReal": remaining,
+                "message": "OddsDirect con pocos créditos: se reserva la cuota"}
+    attempts = [({"limit": 50, "status": "scheduled", "strict": 1}, "oddsdirect:fixtures:v38:a"),
+                ({"limit": 30, "status": "scheduled"}, "oddsdirect:fixtures:v38:b")]
+    env, errors = None, []
+    for params, cache_key in attempts:
+        try:
+            env = await _oddsdirect_get("/football/fixtures", params, cache_key, 20 * 60, force,
+                                        timeout=40, label="partidos picks")
+            break
+        except HTTPException as e:
+            errors.append(str(e.detail))
+            if "HTTP 401" in str(e.detail) or "HTTP 403" in str(e.detail):
+                break
+    if env is None:
+        return {"configured": True, "picks": [], "fixturesChecked": 0,
+                "message": " | ".join(errors)[:300], "remainingReal": remaining}
+    now = datetime.datetime.now(datetime.timezone.utc)
+    upcoming = []
+    for fixture in _od_rows(env):
+        if not isinstance(fixture, dict):
+            continue
+        kickoff = _parse_dt(fixture.get("kickoff"))
+        if not kickoff:
+            continue
+        hours = (kickoff - now).total_seconds() / 3600
+        if hours < 0.2 or hours > 48:
+            continue
+        comp = fixture.get("competition") or {}
+        slug = str(comp.get("slug") or "").lower() if isinstance(comp, dict) else ""
+        upcoming.append((kickoff, slug, fixture))
+    preferred = ["la-liga", "primera-division", "premier-league", "champions-league",
+                 "segunda-division", "serie-a", "bundesliga", "ligue-1", "eredivisie",
+                 "primeira", "championship", "europa-league", "liga-portugal"]
+    def rank(item):
+        kickoff, slug, _fixture = item
+        pref = next((i for i, token in enumerate(preferred) if token in slug), 99)
+        return (0 if pref < 99 else 1, pref, kickoff)
+    upcoming.sort(key=rank)
+    chosen, seen_comp = [], set()
+    for item in upcoming:
+        if item[1] and item[1] in seen_comp:
+            continue
+        chosen.append(item); seen_comp.add(item[1])
+        if len(chosen) >= limit:
+            break
+    if len(chosen) < limit:
+        for item in upcoming:
+            if item not in chosen:
+                chosen.append(item)
+            if len(chosen) >= limit:
+                break
+    all_picks, checked, selections_seen, markets_seen, modelled_groups = [], 0, 0, set(), 0
+    fixture_errors = []
+    for _kickoff, slug, fixture in chosen:
+        fid = str(fixture.get("fixture_id") or fixture.get("id") or "")
+        if not fid:
+            continue
+        home, away = _od_name(fixture.get("home_team")), _od_name(fixture.get("away_team"))
+        try:
+            odds_env = await _oddsdirect_get("/football/fixtures/" + quote(fid) + "/odds",
+                                             {"available": 1}, "oddsdirect:odds:v38:" + fid,
+                                             10 * 60, force, timeout=45, label="cuotas picks " + home)
+        except HTTPException as e:
+            fixture_errors.append(str(e.detail)[:180])
+            continue
+        rows = _od_clean_rows(_od_rows(odds_env))
+        selections_seen += len(rows)
+        markets_seen.update(str(r.get("market_key") or r.get("market") or "") for r in rows)
+        league_label = _od_name(fixture.get("competition")) or slug
+        try:
+            home_stats = await statshub_team_stats(home, "home", league_label)
+        except Exception:
+            home_stats = None
+        try:
+            away_stats = await statshub_team_stats(away, "away", league_label)
+        except Exception:
+            away_stats = None
+        player_stats = {}
+        for player, metric in _od_player_candidates(rows, limit=4):
+            try:
+                found = await statshub_mcp_player_stats(player, metric)
+            except Exception:
+                found = None
+            if found:
+                player_stats[_od_norm_text(player) + "|" + metric] = found
+        ctx = _od_build_context(fixture, home_stats, away_stats, player_stats)
+        picks, info = _od_analyse_fixture(fixture, rows, ctx)
+        all_picks.extend(picks)
+        modelled_groups += info.get("modelledGroups") or 0
+        checked += 1
+    all_picks.sort(key=lambda p: p.get("score") or 0, reverse=True)
+    quota = _quota_real("oddsDirect")
+    return {"configured": True, "picks": all_picks[:80], "fixturesChecked": checked,
+            "fixturesSeen": len(upcoming), "selectionsSeen": selections_seen,
+            "marketKeysSeen": len([x for x in markets_seen if x]),
+            "modelledGroups": modelled_groups, "errors": fixture_errors[:3],
+            "usage": usage_count("oddsDirect"), "cap": CAPS["oddsDirect"],
+            "remainingReal": quota.get("remaining"),
+            "message": "OddsDirect: todos los mercados revisados, sin 1X2"}
+
+@app.get("/api/oddsdirect/daily-picks")
+async def oddsdirect_daily_picks(request: Request, force: int = 0, limit: int = 6):
+    require_auth(request)
+    return {"source": "oddsDirect", "age_seconds": 0,
+            "data": await _oddsdirect_daily_picks(force=force, limit=limit)}
 
 
 @app.get("/api/fixtures")
@@ -2638,6 +3318,8 @@ STATSHUB_METRICS = {
     "touches_opp_box": {"label": "Toques área rival", "aliases": ["touches in opp box", "touches in opposition box", "touches opp box"], "max": 70, "total_max": 130},
     "big_chances": {"label": "Ocasiones claras", "aliases": ["big chances", "big chance created", "big chances created"], "max": 12, "total_max": 22},
     "penalties": {"label": "Penaltis", "aliases": ["penalties", "penalties won", "penalty kicks"], "max": 2, "total_max": 4},
+    "fouled": {"label": "Faltas recibidas", "aliases": ["fouled", "fouls won", "fouls drawn", "times fouled"], "max": 12, "total_max": 24},
+    "assists": {"label": "Asistencias", "aliases": ["assists", "assist"], "max": 3, "total_max": 6},
 }
 
 def _norm_stat_key(value):
@@ -2920,6 +3602,8 @@ def _merge_statshub_team(out, statshub):
         "touches_opp_box": [("for", "touches_opp_box_for"), ("against", "touches_opp_box_against"), ("total", "touches_opp_box_total")],
         "big_chances": [("for", "big_chances_for"), ("against", "big_chances_against"), ("total", "big_chances_total")],
         "penalties": [("for", "penalties_for"), ("against", "penalties_against"), ("total", "penalties_total")],
+        "fouled": [("for", "fouled_for"), ("against", "fouled_against"), ("total", "fouled_total")],
+        "assists": [("for", "assists_for"), ("against", "assists_against"), ("total", "assists_total")],
     }
     weight = 0.55 if "MCP" in str(statshub.get("source") or "") else 0.35
     for metric, fields in mapping.items():
@@ -3604,6 +4288,8 @@ def _find_statshub_tool(tools, purpose):
         "season_stats": (["season statistics", "season stats", "team season", "season figures"], ["team", "shots", "pass accuracy"], ["player", "league", "referee", "ranking"]),
         "recent_form": (["recent form", "team form", "recent games", "last games", "form"], ["team", "home", "away", "goals"], ["player", "trend", "screener"]),
         "team_trends": (["team trends", "team trend", "trends"], ["team", "goals", "corners", "cards"], ["player", "prop"]),
+        "player_trends": (["player trends", "player trend", "player props", "player prop"], ["player", "shots", "tackles", "fouls"], ["team", "screener"]),
+        "player_stats": (["player statistics", "player stats", "player season", "player form"], ["player", "shots", "passes"], ["team", "ranking"]),
         "lineups": (["lineups", "lineup"], ["predicted", "confirmed", "fixture", "formation"], ["player rankings"]),
         "team_news": (["team news", "injuries", "suspensions", "team injuries"], ["team", "expected returns"], ["player rankings"]),
         "fixtures": (["fixtures by date", "fixtures", "fixture"], ["date", "team", "referee"], ["odds", "trend", "screener"]),
@@ -3658,7 +4344,11 @@ def _statshub_tool_args(tool, context):
             prop_schema = {}
         nkey = _norm_stat_key(prop)
         desired = None
-        if nkey in {"teamid", "team_id"}:
+        if nkey in {"playerid", "player_id"}:
+            desired = context.get("player_id")
+        elif nkey in {"player", "playername", "player_name"}:
+            desired = context.get("player_id") if prop_schema.get("type") in {"integer", "number"} and context.get("player_id") is not None else context.get("player")
+        elif nkey in {"teamid", "team_id"}:
             desired = context.get("team_id")
         elif nkey in {"fixtureid", "matchid", "eventid"}:
             desired = context.get("fixture_id")
@@ -3730,7 +4420,7 @@ def _statshub_tool_args(tool, context):
         elif prop_schema.get("type") == "object":
             args[prop] = {}
         else:
-            args[prop] = str(context.get("query") or context.get("team") or context.get("date") or context.get("league") or "")
+            args[prop] = str(context.get("query") or context.get("player") or context.get("team") or context.get("date") or context.get("league") or "")
     return args
 
 def _mcp_result_text(result):
@@ -3802,7 +4492,7 @@ async def statshub_mcp_status(test=0):
                 item["test"] = str(e)[:260]
     return item
 
-def _extract_search_candidate(result, team):
+def _extract_search_candidate(result, team, kind="team"):
     best, best_score = None, 0.61
     def walk(node):
         nonlocal best, best_score
@@ -3812,14 +4502,14 @@ def _extract_search_candidate(result, team):
                 score = _team_match_score(team, name)
                 typ = str(node.get("type") or node.get("entityType") or node.get("entity_type") or "").lower()
                 url = node.get("url") or node.get("href") or node.get("link")
-                if "team" in typ:
+                if kind in typ:
                     score += 0.08
-                if isinstance(url, str) and "/team/" in url:
+                if isinstance(url, str) and ("/" + kind + "/") in url:
                     score += 0.05
                 if score > best_score:
                     best_score = score
                     best = {"name": name,
-                            "id": node.get("teamId") or node.get("team_id") or node.get("entityId") or node.get("id") or node.get("slug"),
+                            "id": node.get("playerId") or node.get("player_id") or node.get("teamId") or node.get("team_id") or node.get("entityId") or node.get("id") or node.get("slug"),
                             "url": url if isinstance(url, str) else None}
             for value in node.values():
                 walk(value)
@@ -4080,6 +4770,109 @@ async def statshub_mcp_team_stats(team, venue, league=None):
         cache_set(cache_key, parsed)
         return parsed
     return None
+
+
+def _parse_statshub_player_metric(result, player, metric):
+    cfg = STATSHUB_METRICS.get(metric) or {}
+    aliases = [metric.replace("_", " ")] + list(cfg.get("aliases") or [])
+    alias_norms = sorted({_norm_stat_key(a) for a in aliases if a}, key=len, reverse=True)
+    max_value = float(cfg.get("max") or 50) * 1.6
+    averages, hits = [], []
+    def consider(key, value):
+        nkey = _norm_stat_key(key)
+        if not any(alias and alias in nkey for alias in alias_norms):
+            return
+        number = _num(value)
+        if number is None or number < 0:
+            return
+        if any(x in nkey for x in ["hitrate", "percentage", "percent", "rate", "success"]):
+            rate = number / 100 if number > 1 else number
+            if 0 <= rate <= 1:
+                hits.append((5, rate))
+            return
+        if number > max_value:
+            return
+        score = 1
+        if any(x in nkey for x in ["pergame", "average", "avg", "mean", "per90", "permatch"]):
+            score = 6
+        elif "total" in nkey or "season" in nkey:
+            score = 2
+        averages.append((score, number))
+    def walk(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if isinstance(value, (int, float, str)):
+                    consider(key, value)
+                walk(value)
+        elif isinstance(node, list):
+            for value in node:
+                walk(value)
+    walk(result)
+    text = _mcp_result_text(result)
+    try:
+        walk(json.loads(text))
+    except Exception:
+        pass
+    for alias in aliases:
+        pattern = re.escape(alias).replace(r"\ ", r"[\s_-]+")
+        for match in re.finditer(pattern + r"[^0-9]{0,45}(\d+(?:[.,]\d+)?)\s*(%|per game|/game|avg|average)?", text, re.I):
+            number = float(match.group(1).replace(",", "."))
+            suffix = (match.group(2) or "").lower()
+            if suffix == "%":
+                if 0 <= number <= 100:
+                    hits.append((4, number / 100))
+            elif number <= max_value:
+                averages.append((5 if suffix else 3, number))
+    if not averages and not hits:
+        return None
+    for match in re.finditer(r"\b(?:hit rate|success rate|percentage)\D{0,20}(\d+(?:[.,]\d+)?)\s*%", text, re.I):
+        hits.append((5, float(match.group(1).replace(",", ".")) / 100))
+    n_match = re.search(r"\b(?:appearances|matches|games|partidos)\D{0,20}(\d{1,3})\b", text, re.I)
+    return {"player": player, "metric": metric, "source": "StatsHub MCP jugador",
+            "average": max(averages)[1] if averages else None,
+            "hitRate": max(hits)[1] if hits else None,
+            "n": int(n_match.group(1)) if n_match else None}
+
+async def statshub_mcp_player_stats(player, metric):
+    if not player or not metric:
+        return None
+    cache_key = "statshub-mcp-player:v38:" + norm_team(player) + ":" + metric
+    hit = cache_get(cache_key, 6 * 3600)
+    if hit and isinstance(hit.get("data"), dict) and hit["data"].get("average") is not None:
+        return hit["data"]
+    tokens = _statshub_tokens() or {}
+    if not (tokens.get("access_token") or tokens.get("refresh_token")):
+        return None
+    try:
+        tools = await _statshub_tools()
+    except Exception:
+        return None
+    tool = _find_statshub_tool(tools, "player_trends") or _find_statshub_tool(tools, "player_stats")
+    if not tool:
+        return None
+    player_id, player_url = None, None
+    search_tool = _find_statshub_tool(tools, "search")
+    if search_tool and (_tool_needs_id(tool, {"playerid", "player_id", "id"}) or True):
+        try:
+            found = await _statshub_call_tool(search_tool, {
+                "query": player, "player": player, "entity_type": "player", "limit": 5})
+            candidate = _extract_search_candidate(found, player, kind="player")
+            if candidate:
+                player_id, player_url = candidate.get("id"), candidate.get("url")
+        except Exception:
+            pass
+    context = {"player": player, "query": player, "player_id": player_id, "id": player_id,
+               "metric": metric, "market": metric, "entity_type": "player", "limit": 10}
+    try:
+        result = await _statshub_call_tool(tool, context, ttl=6 * 3600)
+    except Exception:
+        return None
+    parsed = _parse_statshub_player_metric(result, player, metric)
+    if parsed:
+        parsed["url"] = player_url
+        parsed["tool"] = tool.get("name")
+        cache_set(cache_key, parsed)
+    return parsed
 
 def _extract_injury_details(result, source="StatsHub MCP"):
     details, seen = [], set()
@@ -5673,7 +6466,7 @@ def _alert_candidates(picks, settings):
             continue
         if pick.get("stale") or pick.get("demo"):
             continue
-        if pick.get("source") in ("provider-value", "provider-early") and (pick.get("calibratedEdge") or 0) < max(min_edge, 0.03):
+        if pick.get("source") in ("provider-value", "provider-early", "oddsDirect") and (pick.get("calibratedEdge") or 0) < max(min_edge, 0.03):
             continue
         if settings.get("onlySpain") and pick.get("bookKey") not in SPAIN_BOOKS_SERVER and pick.get("bookKey") != "betfair_ex_eu":
             continue
@@ -5972,6 +6765,18 @@ async def _run_scheduled_scan(trigger="manual", slot_key=None, settings_override
                     detail["providerDemo"] = radar.get("demo"); detail["providerMode"] = radar.get("sourceMode")
                 except Exception:
                     detail["providerError"] = True
+                # V38: OddsDirect, todos los mercados existentes y sin 1X2.
+                try:
+                    od = await _oddsdirect_daily_picks(limit=4)
+                    od_picks = [p for p in od.get("picks") or [] if p.get("market") != "1X2"]
+                    all_picks.extend(od_picks)
+                    detail["oddsDirectPicks"] = len(od_picks)
+                    detail["oddsDirectFixtures"] = od.get("fixturesChecked")
+                    detail["oddsDirectMarkets"] = od.get("marketKeysSeen")
+                    detail["oddsDirectSelections"] = od.get("selectionsSeen")
+                    detail["oddsDirectRemaining"] = od.get("remainingReal")
+                except Exception:
+                    detail["oddsDirectError"] = True
                 alert_picks = _alert_candidates(all_picks, settings)
                 new_alerts, seen_alerts = _store_alerts(scan_id, alert_picks)
                 detail.update({"alertsSeen": seen_alerts, "picksAnalysed": len(all_picks)})
@@ -6751,6 +7556,641 @@ async def live_signals(request: Request, settle: int = 0):
                 "yieldPct": (r[3] / r[2]) if r[2] else None} for r in summary_rows]
     return {"source": "db", "age_seconds": 0, "data": {"signals": signals, "summary": summary}}
 
+# --- Futuros de temporada Odds-API.io V37 ---
+# Integra todos los mercados season que devuelva la API: equipos y jugadores.
+# No se hardcodea una lista cerrada de mercados; el catálogo solo ordena competiciones.
+_FUTURES_CATALOG = [
+    ("spain-laliga", "LaLiga", True), ("spain-segunda-division", "Segunda", True),
+    ("spain-copa-del-rey", "Copa del Rey", True),
+    ("england-premier-league", "Premier League", True), ("england-championship", "Championship", True),
+    ("england-league-one", "League One", False), ("england-league-two", "League Two", False),
+    ("england-fa-cup", "FA Cup", False), ("england-efl-cup", "EFL Cup", False),
+    ("italy-serie-a", "Serie A", True), ("italy-serie-b", "Serie B", False),
+    ("italy-coppa-italia", "Coppa Italia", False),
+    ("germany-bundesliga", "Bundesliga", True), ("germany-2-bundesliga", "Bundesliga 2", False),
+    ("germany-dfb-pokal", "DFB Pokal", False),
+    ("france-ligue-1", "Ligue 1", True), ("france-ligue-2", "Ligue 2", False),
+    ("france-coupe-de-france", "Copa de Francia", False),
+    ("netherlands-eredivisie", "Eredivisie", True), ("portugal-liga-portugal", "Primeira Liga", True),
+    ("belgium-pro-league", "Bélgica", False), ("scotland-premiership", "Escocia", False),
+    ("austria-bundesliga", "Austria", False), ("switzerland-super-league", "Suiza", False),
+    ("turkiye-super-lig", "Turquía", False), ("greece-super-league", "Grecia", False),
+    ("international-clubs-champions-league", "Champions League", True),
+    ("international-clubs-europa-league", "Europa League", True),
+    ("international-clubs-conference-league", "Conference League", True),
+    ("brazil-serie-a", "Brasil Serie A", False), ("argentina-liga-profesional", "Argentina", False),
+    ("mexico-liga-mx", "Liga MX", False), ("usa-mls", "MLS", False),
+    ("japan-j1-league", "Japón J1", False), ("south-korea-k-league-1", "Corea del Sur", False),
+    ("australia-a-league", "Australia A-League", False), ("saudi-arabia-pro-league", "Arabia Saudí", False),
+]
+_FUTURES_CATALOG_MAP = {slug: {"slug": slug, "label": label, "priority": priority}
+                        for slug, label, priority in _FUTURES_CATALOG}
+_FUTURES_MARKET_LABELS = {
+    "winner": "Ganador", "top goalscorer": "Máximo goleador", "top assists": "Máximo asistente",
+    "relegation": "Descenso", "direct relegation": "Descenso directo", "promotion": "Ascenso",
+    "to reach final": "Llegar a la final", "league phase winner": "Ganador fase liga",
+    "league phase top 8": "Top 8 fase liga", "top 2 finish": "Top 2", "top 4 finish": "Top 4",
+    "top 5 finish": "Top 5", "top 6 finish": "Top 6", "top 10 finish": "Top 10",
+}
+_FUTURES_PLAYER_KEYS = {"top goalscorer", "top assists"}
+_FUTURES_RELEGATION_WINNERS = {
+    "spain-laliga": 3, "spain-segunda-division": 4, "england-premier-league": 3,
+    "england-championship": 3, "england-league-one": 4, "england-league-two": 2,
+    "italy-serie-a": 3, "italy-serie-b": 4, "germany-bundesliga": 3, "germany-2-bundesliga": 3,
+    "france-ligue-1": 3, "france-ligue-2": 2, "netherlands-eredivisie": 3,
+    "portugal-liga-portugal": 2, "scotland-premiership": 2, "switzerland-super-league": 2,
+    "turkiye-super-lig": 4, "greece-super-league": 2,
+}
+_FUTURES_DIRECT_RELEGATION_WINNERS = {
+    "germany-bundesliga": 2, "germany-2-bundesliga": 2, "france-ligue-1": 2,
+    "netherlands-eredivisie": 2, "italy-serie-b": 3, "scotland-premiership": 1,
+    "switzerland-super-league": 1,
+}
+_FUTURES_PROMOTION_WINNERS = {
+    "england-championship": 3, "england-league-one": 3, "england-league-two": 4,
+    "spain-segunda-division": 3, "italy-serie-b": 3, "germany-2-bundesliga": 3,
+    "france-ligue-2": 3,
+}
+
+def _future_rows(payload, keys=()):
+    if isinstance(payload, list):
+        return [x for x in payload if isinstance(x, dict)]
+    if isinstance(payload, dict):
+        for key in keys:
+            rows = payload.get(key)
+            if isinstance(rows, list):
+                return [x for x in rows if isinstance(x, dict)]
+        rows = payload.get("data")
+        if isinstance(rows, list):
+            return [x for x in rows if isinstance(x, dict)]
+        if isinstance(rows, dict):
+            for key in keys:
+                nested = rows.get(key)
+                if isinstance(nested, list):
+                    return [x for x in nested if isinstance(x, dict)]
+    return []
+
+def _future_book_key(name):
+    text = re.sub(r"[^a-z0-9]+", "_", str(name or "").strip().lower()).strip("_")
+    return {
+        "bet365": "bet365_es", "888sport_es": "sport888", "888sport": "sport888",
+        "william_hill_es": "williamhill", "william_hill": "williamhill",
+        "betclic_es": "betclic_es", "winamax_es": "winamax_es", "marca_apuestas": "marca",
+        "betfair_exchange": "betfair_ex_eu", "betfair_es": "betfair_es",
+        "betano_es": "betano_es", "codere_es": "codere_es", "luckia_es": "luckia_es",
+        "sportium_es": "sportium_es", "versus_es": "versus_es", "kirolbet_es": "kirolbet_es",
+    }.get(text, text)
+
+def _future_is_spain_book(name):
+    text = str(name or "").strip().lower()
+    if text.endswith(" es") or text.endswith(" spain") or text.endswith(".es"):
+        return True
+    return text in {"bet365", "marca apuestas", "codere", "luckia", "sportium", "versus", "kirolbet", "retena"}
+
+def _future_is_sharp_book(name):
+    text = str(name or "").strip().lower()
+    return text in {"pinnacle", "on sharp", "betfair exchange", "singbet", "sbobet", "ps3838", "sharp", "matchbook"}
+
+def _future_market_label(key, name=""):
+    raw = str(name or key or "").strip()
+    low = raw.lower()
+    if low in _FUTURES_MARKET_LABELS:
+        return _FUTURES_MARKET_LABELS[low]
+    m = re.fullmatch(r"top\s+(\d+)(?:\s+finish)?", low)
+    if m:
+        return "Top " + m.group(1)
+    return raw[:1].upper() + raw[1:] if raw else "Mercado futuro"
+
+def _future_market_type(key, runner_ids, participant_ids):
+    low = str(key or "").lower()
+    if low in _FUTURES_PLAYER_KEYS or any(x in low for x in ("goalscorer", "assists", "player", "mvp", "golden boot", "pichichi")):
+        return "player"
+    if participant_ids and runner_ids:
+        inside = sum(1 for pid in runner_ids if pid in participant_ids)
+        if inside == 0:
+            return "player"
+        if inside < len(runner_ids) * 0.7:
+            return "mixed"
+    return "team"
+
+def _future_median(values):
+    vals = sorted(v for v in values if v is not None and math.isfinite(v))
+    if not vals:
+        return None
+    mid = len(vals) // 2
+    return vals[mid] if len(vals) % 2 else (vals[mid - 1] + vals[mid]) / 2.0
+
+def _future_weighted_median(pairs):
+    vals = sorted((float(v), float(w)) for v, w in pairs if v is not None and w > 0)
+    if not vals:
+        return None
+    total = sum(w for _, w in vals)
+    acc = 0.0
+    for value, weight in vals:
+        acc += weight
+        if acc >= total / 2.0:
+            return value
+    return vals[-1][0]
+
+def _future_winners_count(key, league_slug, book_sums, runner_count, completeness):
+    low = str(key or "").lower()
+    m = re.fullmatch(r"top\s+(\d+)(?:\s+finish)?", low)
+    if m:
+        return max(1, int(m.group(1)))
+    if low == "league phase top 8":
+        return 8
+    if low == "to reach final":
+        return 2
+    known = None
+    if low in ("winner", "league phase winner") or low in _FUTURES_PLAYER_KEYS:
+        known = 1
+    elif low == "relegation":
+        known = _FUTURES_RELEGATION_WINNERS.get(league_slug, 3)
+    elif low == "direct relegation":
+        known = _FUTURES_DIRECT_RELEGATION_WINNERS.get(league_slug, 2)
+    elif low == "promotion":
+        known = _FUTURES_PROMOTION_WINNERS.get(league_slug, 3)
+    median_sum = _future_median(book_sums)
+    estimated = None
+    if median_sum:
+        estimated = int(round(median_sum / 1.15))
+        estimated = max(1, min(max(1, runner_count - 1), estimated))
+    if known is not None:
+        if estimated is not None and completeness >= 0.9 and abs(estimated - known) > 1:
+            return estimated
+        return known
+    return estimated or 1
+
+def _future_parse_competition(outright, odds_payload, include_markets=False):
+    league_obj = outright.get("league") if isinstance(outright.get("league"), dict) else {}
+    slug = str(league_obj.get("slug") or outright.get("leagueSlug") or "").strip()
+    catalog = _FUTURES_CATALOG_MAP.get(slug) or {}
+    label = catalog.get("label") or league_obj.get("name") or outright.get("name") or slug or "Competición"
+    participants = []
+    participant_ids = set()
+    participant_names = {}
+    for row in outright.get("participants") or []:
+        if not isinstance(row, dict):
+            continue
+        pid = str(row.get("id") or row.get("participantId") or row.get("name") or "").strip()
+        name = str(row.get("name") or pid).strip()
+        if pid and name:
+            participants.append({"id": pid, "name": name})
+            participant_ids.add(pid)
+            participant_names[pid] = name
+    bookmakers = odds_payload.get("bookmakers") if isinstance(odds_payload, dict) else {}
+    if not isinstance(bookmakers, dict):
+        bookmakers = {}
+    market_books = {}
+    market_names = {}
+    for book, markets in bookmakers.items():
+        if not isinstance(markets, list):
+            continue
+        for market in markets:
+            if not isinstance(market, dict):
+                continue
+            key = str(market.get("name") or market.get("key") or "").strip()
+            if not key:
+                continue
+            status = str(market.get("status") or "live").lower()
+            if status in ("settled", "suspended", "closed", "finished"):
+                continue
+            runners = {}
+            for runner in market.get("runners") or []:
+                if not isinstance(runner, dict):
+                    continue
+                rstatus = str(runner.get("status") or "live").lower()
+                if rstatus in ("settled", "suspended", "closed", "finished", "won", "lost", "void"):
+                    continue
+                pid = str(runner.get("participantId") or runner.get("id") or runner.get("name") or "").strip()
+                name = str(runner.get("name") or participant_names.get(pid) or pid).strip()
+                price = _num(runner.get("odds") if runner.get("odds") is not None else runner.get("price"))
+                if pid and name and price and price > 1.01:
+                    runners[pid] = {"id": pid, "name": name, "price": price}
+            if len(runners) >= 2:
+                market_names[key] = str(market.get("name") or key)
+                updated = _parse_dt(market.get("updatedAt") or market.get("updated_at"))
+                market_books.setdefault(key, []).append({
+                    "book": str(book), "runners": runners,
+                    "sumQ": sum(1.0 / r["price"] for r in runners.values()),
+                    "updatedAt": market.get("updatedAt") or market.get("updated_at"),
+                    "updatedMs": int(updated.timestamp() * 1000) if updated else None,
+                })
+    markets_out = []
+    candidates = []
+    total_runners = 0
+    for key in sorted(market_books.keys(), key=lambda x: _future_market_label(x, market_names.get(x))):
+        books = market_books[key]
+        runner_ids = []
+        runner_names = {}
+        for entry in books:
+            for pid, runner in entry["runners"].items():
+                if pid not in runner_names:
+                    runner_ids.append(pid)
+                    runner_names[pid] = participant_names.get(pid) or runner["name"]
+        market_type = _future_market_type(key, runner_ids, participant_ids)
+        completeness_by_book = []
+        for entry in books:
+            if market_type == "team" and participant_ids:
+                priced = sum(1 for pid in entry["runners"] if pid in participant_ids)
+                completeness = priced / max(1, len(participant_ids))
+            elif market_type == "player":
+                completeness = 0.78 if len(entry["runners"]) >= 12 else 0.62 if len(entry["runners"]) >= 6 else 0.45
+            else:
+                completeness = 0.7
+            entry["completeness"] = _clamp(completeness, 0.2, 1.0)
+            completeness_by_book.append(entry["completeness"])
+        completeness = _future_median(completeness_by_book) or 0.6
+        winners = _future_winners_count(key, slug, [b["sumQ"] for b in books], len(runner_ids), completeness)
+        for entry in books:
+            entry["overround"] = entry["sumQ"] / winners - 1.0 if winners else None
+            for runner in entry["runners"].values():
+                runner["normalizedProb"] = _clamp((1.0 / runner["price"]) * winners / entry["sumQ"], 0.0005, 0.98) if entry["sumQ"] > 0 else None
+        median_overround = _future_median([b.get("overround") for b in books])
+        label_market = _future_market_label(key, market_names.get(key))
+        runners_out = []
+        for pid in runner_ids:
+            offers = []
+            for entry in books:
+                runner = entry["runners"].get(pid)
+                if not runner:
+                    continue
+                offers.append({
+                    "book": entry["book"], "bookKey": _future_book_key(entry["book"]),
+                    "price": runner["price"], "normalizedProb": runner.get("normalizedProb"),
+                    "updatedAt": entry.get("updatedAt"), "updatedMs": entry.get("updatedMs"),
+                    "spain": _future_is_spain_book(entry["book"]), "sharp": _future_is_sharp_book(entry["book"]),
+                    "completeness": entry.get("completeness"), "overround": entry.get("overround"),
+                })
+            if not offers:
+                continue
+            offers.sort(key=lambda x: x["price"], reverse=True)
+            spain_offers = [o for o in offers if o["spain"]]
+            chosen = spain_offers[0] if spain_offers else offers[0]
+            refs = [o for o in offers if o["book"] != chosen["book"] and o.get("normalizedProb")]
+            weighted = []
+            for offer in refs:
+                weight = 3.0 if offer["sharp"] else 0.8 if offer["spain"] else 1.0
+                weight *= 0.55 + 0.45 * (offer.get("completeness") or 0.6)
+                weighted.append((offer["normalizedProb"], weight))
+            consensus = _future_weighted_median(weighted)
+            participant_type = "team" if pid in participant_ids else "player" if market_type in ("player", "mixed") else "team"
+            raw_edge = consensus * chosen["price"] - 1.0 if consensus else None
+            ref_probs = sorted(o["normalizedProb"] for o in refs)
+            dispersion = 0.0
+            if len(ref_probs) >= 4 and consensus:
+                q1 = ref_probs[len(ref_probs) // 4]
+                q3 = ref_probs[(3 * len(ref_probs)) // 4]
+                dispersion = max(0.0, (q3 - q1) / consensus)
+            elif len(ref_probs) >= 2 and consensus:
+                dispersion = max(0.0, (ref_probs[-1] - ref_probs[0]) / consensus)
+            sharp_refs = sum(1 for o in refs if o["sharp"])
+            confidence = 0.34 + min(len(refs), 6) * 0.07 + (0.15 if sharp_refs else 0.0) + completeness * 0.15
+            confidence -= min(0.2, dispersion * 0.18)
+            if participant_type == "player":
+                confidence -= 0.08
+            if median_overround is not None and median_overround > 0.35:
+                confidence -= 0.07
+            confidence = _clamp(confidence, 0.2, 0.95)
+            haircut = 0.62 if participant_type == "team" else 0.45
+            haircut *= 0.65 + 0.35 * confidence
+            if len(refs) < 2:
+                haircut *= 0.7
+            if median_overround is not None and median_overround > 0.35:
+                haircut *= 0.8
+            calibrated_edge = None
+            calibrated_prob = None
+            if raw_edge is not None:
+                calibrated_edge = _clamp(raw_edge * haircut, -0.5, 0.12)
+                calibrated_prob = _clamp((1.0 + calibrated_edge) / chosen["price"], 0.0005, 0.98)
+            age_hours = None
+            if chosen.get("updatedMs"):
+                age_hours = max(0.0, (time.time() * 1000 - chosen["updatedMs"]) / 3600000.0)
+            second_spain = next((o for o in spain_offers if o["book"] != chosen["book"]), None)
+            second_spain_edge = consensus * second_spain["price"] - 1.0 if consensus and second_spain else None
+            if not chosen["spain"]:
+                verdict, cls, reason = "NO ENTRA", "muted", "La mejor cuota no está en una casa española; sirve como referencia"
+            elif consensus is None:
+                verdict, cls, reason = "SIN CONSENSO", "muted", "Solo hay una casa con esta selección"
+            elif raw_edge is not None and raw_edge > 0.30:
+                verdict, cls, reason = "REVISAR", "warn", "Value demasiado alto: posible cuota antigua o errónea"
+            elif calibrated_edge is not None and calibrated_edge >= 0.04 and confidence >= 0.55 and (age_hours is None or age_hours <= 48):
+                verdict, cls, reason = "REVISAR Y CONFIRMAR", "warn", "Supera el consenso sin margen tras recorte prudente"
+            elif calibrated_edge is not None and calibrated_edge >= 0.025:
+                verdict, cls, reason = "CERCA", "warn", "Cerca de value, todavía no claro"
+            else:
+                verdict, cls, reason = "SIN VALUE CLARO", "muted", "No supera el consenso con margen suficiente"
+            score = (calibrated_edge or -0.1) * 1000 + confidence * 20 + (8 if chosen["spain"] else 0)
+            if age_hours is not None and age_hours > 48:
+                score -= 12
+            if raw_edge is not None and raw_edge > 0.3:
+                score -= 15
+            ref_names = [o["book"] for o in refs if o["sharp"]][:2]
+            ref_book = "Consenso " + str(len(refs)) + " casas" + ((" · " + ", ".join(ref_names)) if ref_names else "")
+            runner_out = {
+                "id": str(outright.get("id") or "") + "|" + key + "|" + pid,
+                "eventId": str(outright.get("id") or ""), "outrightId": str(outright.get("id") or ""),
+                "match": "Futuro · " + str(label), "league": label, "leagueKey": "future:" + slug,
+                "leagueSlug": slug, "date": outright.get("date"),
+                "market": "Futuros jugadores" if participant_type == "player" else "Futuros equipos",
+                "marketKey": "future:" + key, "futureMarketKey": key, "futureMarketLabel": label_market,
+                "participantId": pid, "participantName": runner_names[pid], "participantType": participant_type,
+                "selection": label_market + ": " + runner_names[pid],
+                "price": chosen["price"], "book": chosen["book"], "bookKey": chosen["bookKey"],
+                "bestOverallPrice": offers[0]["price"], "bestOverallBook": offers[0]["book"],
+                "bestSpainPrice": spain_offers[0]["price"] if spain_offers else None,
+                "bestSpainBook": spain_offers[0]["book"] if spain_offers else None,
+                "secondSpainPrice": second_spain["price"] if second_spain else None,
+                "secondSpainBook": second_spain["book"] if second_spain else None,
+                "secondSpainEdge": second_spain_edge,
+                "fair": consensus, "marketFair": consensus, "modelProb": None,
+                "calibratedProb": calibrated_prob, "edge": raw_edge, "calibratedEdge": calibrated_edge,
+                "fairPrice": 1.0 / consensus if consensus else None,
+                "minPrice": _ceil_cent(1.02 / calibrated_prob) if calibrated_prob else None,
+                "refBook": ref_book, "refBooks": len(refs), "booksCount": len(offers),
+                "sharpRefs": sharp_refs, "confidence": round(confidence, 3),
+                "completeness": round(completeness, 3), "overround": median_overround,
+                "winners": winners, "updated": chosen.get("updatedMs"), "updatedAt": chosen.get("updatedAt"),
+                "ageHours": age_hours, "status": verdict, "cls": cls, "reason": reason, "score": score,
+                "source": "odds-api-io-futures",
+                "offersSummary": [{"book": o["book"], "bookKey": o["bookKey"], "price": o["price"],
+                                   "spain": o["spain"], "sharp": o["sharp"], "updated": o.get("updatedMs")}
+                                  for o in offers[:10]],
+            }
+            runners_out.append(runner_out)
+            if consensus is not None and calibrated_edge is not None and calibrated_edge >= 0.015 and (raw_edge is None or raw_edge <= 0.5):
+                candidates.append(runner_out)
+        runners_out.sort(key=lambda x: (-(x.get("fair") or 0), -(x.get("calibratedEdge") or -9)))
+        total_runners += len(runners_out)
+        market_out = {
+            "key": key, "name": market_names.get(key) or key, "label": label_market, "type": market_type,
+            "winners": winners, "booksCount": len(books), "runnerCount": len(runners_out),
+            "completeness": round(completeness, 3), "overround": median_overround,
+            "books": [{"book": b["book"], "runners": len(b["runners"]), "overround": b.get("overround"),
+                       "updatedAt": b.get("updatedAt")} for b in books],
+            "bestCalibratedEdge": max([r.get("calibratedEdge") or -9 for r in runners_out], default=None),
+        }
+        if include_markets:
+            market_out["runners"] = runners_out
+        markets_out.append(market_out)
+    candidates.sort(key=lambda x: x.get("score") or 0, reverse=True)
+    competition = {
+        "slug": slug, "label": label, "priority": bool(catalog.get("priority")),
+        "outrightId": str(outright.get("id") or ""), "status": outright.get("status"),
+        "date": outright.get("date"), "participants": len(participants),
+        "marketCount": len(markets_out), "runnerCount": total_runners,
+        "candidateCount": len(candidates), "markets": markets_out,
+    }
+    return competition, candidates
+
+async def _odds_api_io_get(path, params, cache_key, ttl, force=0):
+    query = dict(params or {})
+    query["apiKey"] = KEYS.get("oddsApiIo", "")
+    try:
+        return await cached_fetch(cache_key, ttl, force, "oddsApiIo",
+                                  "https://api.odds-api.io/v3" + path, {}, query, cost=1, timeout=35)
+    except HTTPException as e:
+        if "HTTP 429" in str(e.detail) and "Tope local" not in str(e.detail):
+            await asyncio.sleep(3)
+            return await cached_fetch(cache_key, ttl, 1, "oddsApiIo",
+                                      "https://api.odds-api.io/v3" + path, {}, query, cost=1, timeout=35)
+        raise
+
+async def _future_selected_bookmakers(force=0):
+    if ODDS_API_IO_BOOKMAKERS:
+        return ODDS_API_IO_BOOKMAKERS[:30], "env", 0, 0
+    hit = await _odds_api_io_get("/bookmakers/selected", {}, "oddsapiio:selected:v37", 3600, force)
+    data = hit.get("data") or {}
+    rows = data.get("bookmakers") if isinstance(data, dict) else data
+    names = []
+    for row in rows or []:
+        if isinstance(row, str):
+            name = row
+        elif isinstance(row, dict):
+            name = row.get("name") or row.get("bookmaker") or row.get("title") or ""
+        else:
+            name = ""
+        name = str(name).strip()
+        if name and name not in names:
+            names.append(name)
+    def rank(name):
+        if _future_is_spain_book(name):
+            return 0
+        if _future_is_sharp_book(name):
+            return 1
+        if name.lower() in ("betano", "betway", "unibet", "1xbet", "stake", "bc.game", "betsson", "william hill", "888sport"):
+            return 2
+        return 3
+    names.sort(key=lambda x: (rank(x), x.lower()))
+    return names[:30], "selected", hit.get("age_seconds") or 0, 1 if hit.get("source") == "api" else 0
+
+async def _futures_data(scope="priority", league="", force=0):
+    scope = str(scope or "priority").lower()
+    league = str(league or "").strip()
+    if scope not in ("priority", "all", "league"):
+        raise HTTPException(status_code=400, detail="Ámbito de futuros no permitido")
+    if scope == "league" and not re.fullmatch(r"[a-z0-9-]{2,80}", league):
+        raise HTTPException(status_code=400, detail="Competición de futuros no permitida")
+    base = {"configured": bool(KEYS.get("oddsApiIo")), "scope": scope, "league": league,
+            "catalog": list(_FUTURES_CATALOG_MAP.values()), "competitions": [], "candidates": [],
+            "marketCatalog": [], "selectedBookmakers": [], "errors": [],
+            "usage": usage_count("oddsApiIo"), "cap": CAPS["oddsApiIo"]}
+    if not KEYS.get("oddsApiIo"):
+        base["message"] = "Falta ODDS_API_IO_KEY en Render. Crea la clave en Odds-API.io, activa el add-on Outrights y ponla como variable. No la mandes por chat."
+        return base
+    try:
+        bookmakers, bookmaker_source, selected_age, api_calls = await _future_selected_bookmakers(force)
+    except HTTPException as e:
+        base["errors"] = [str(e.detail)]
+        base["message"] = "No se pudieron leer las casas seleccionadas de Odds-API.io."
+        return base
+    base["selectedBookmakers"] = bookmakers
+    base["bookmakerSource"] = bookmaker_source
+    if not bookmakers:
+        base["message"] = "No hay casas seleccionadas en Odds-API.io. Selecciona Bet365/Betano ES/Pinnacle y demás en tu dashboard, o define ODDS_API_IO_BOOKMAKERS con nombres exactos ya seleccionados."
+        return base
+    params = {"sport": "football", "kind": "season", "status": "pending,live"}
+    if scope == "league":
+        params["league"] = league
+    list_key = "oddsapiio:outrights:v37:" + (league if scope == "league" else "all")
+    try:
+        list_hit = await _odds_api_io_get("/outrights", params, list_key, 6 * 3600, force)
+    except HTTPException as e:
+        detail = str(e.detail)
+        base["errors"] = [detail]
+        base["addonRequired"] = "HTTP 403" in detail
+        base["message"] = "Odds-API.io rechazó Outrights: revisa que el add-on esté activo en tu plan." if base["addonRequired"] else "No se pudo cargar la lista de futuros."
+        base["usage"] = usage_count("oddsApiIo")
+        return base
+    api_calls += 1 if list_hit.get("source") == "api" else 0
+    ages = [selected_age, list_hit.get("age_seconds") or 0]
+    outrights = _future_rows(list_hit.get("data"), ("outrights", "data"))
+    wanted = None
+    if scope == "priority":
+        wanted = {slug for slug, _, priority in _FUTURES_CATALOG if priority}
+    elif scope == "all":
+        wanted = set(_FUTURES_CATALOG_MAP.keys())
+    grouped = {}
+    for outright in outrights:
+        league_obj = outright.get("league") if isinstance(outright.get("league"), dict) else {}
+        slug = str(league_obj.get("slug") or outright.get("leagueSlug") or "").strip()
+        if not slug or str(outright.get("kind") or "season").lower() != "season":
+            continue
+        if wanted is not None and slug not in wanted:
+            continue
+        if scope == "league" and slug != league:
+            continue
+        grouped.setdefault(slug, []).append(outright)
+    chosen_outrights = []
+    for slug, rows in grouped.items():
+        def outright_rank(row):
+            status_rank = 0 if str(row.get("status") or "").lower() == "live" else 1
+            dt = _parse_dt(row.get("date"))
+            return (status_rank, dt.timestamp() if dt else 4102444800)
+        chosen_outrights.append(sorted(rows, key=outright_rank)[0])
+    chosen_outrights.sort(key=lambda row: (
+        0 if (_FUTURES_CATALOG_MAP.get(str((row.get("league") or {}).get("slug") or "")) or {}).get("priority") else 1,
+        str((_FUTURES_CATALOG_MAP.get(str((row.get("league") or {}).get("slug") or "")) or {}).get("label") or "")))
+    if not chosen_outrights:
+        base["message"] = "La API no devuelve futuros season pendientes/en vivo para este ámbito ahora mismo."
+        base["usage"] = usage_count("oddsApiIo")
+        return base
+    books_hash = hashlib.sha1(",".join(sorted(x.lower() for x in bookmakers)).encode()).hexdigest()[:10]
+    semaphore = asyncio.Semaphore(4)
+    async def fetch_odds(outright):
+        async with semaphore:
+            outright_id = str(outright.get("id") or "")
+            return await _odds_api_io_get(
+                "/outrights/odds",
+                {"outrightId": outright_id, "bookmakers": ",".join(bookmakers)},
+                "oddsapiio:outright-odds:v37:" + outright_id + ":" + books_hash,
+                12 * 3600, force)
+    results = await asyncio.gather(*(fetch_odds(row) for row in chosen_outrights), return_exceptions=True)
+    competitions = []
+    all_candidates = []
+    errors = []
+    addon_required = False
+    for outright, result in zip(chosen_outrights, results):
+        league_obj = outright.get("league") if isinstance(outright.get("league"), dict) else {}
+        slug = str(league_obj.get("slug") or "")
+        label = (_FUTURES_CATALOG_MAP.get(slug) or {}).get("label") or league_obj.get("name") or slug
+        if isinstance(result, Exception):
+            detail = str(getattr(result, "detail", result))
+            if "HTTP 403" in detail:
+                addon_required = True
+            errors.append(label + ": " + detail)
+            competitions.append({"slug": slug, "label": label, "priority": bool((_FUTURES_CATALOG_MAP.get(slug) or {}).get("priority")),
+                                 "outrightId": str(outright.get("id") or ""), "status": outright.get("status"),
+                                 "date": outright.get("date"), "marketCount": 0, "runnerCount": 0,
+                                 "candidateCount": 0, "markets": [], "error": detail})
+            continue
+        api_calls += 1 if result.get("source") == "api" else 0
+        ages.append(result.get("age_seconds") or 0)
+        competition, candidates = _future_parse_competition(outright, result.get("data") or {}, include_markets=(scope == "league"))
+        if not competition["marketCount"]:
+            competition["error"] = "Sin mercados con cuotas de las casas seleccionadas"
+        competitions.append(competition)
+        all_candidates.extend(candidates)
+    all_candidates.sort(key=lambda x: x.get("score") or 0, reverse=True)
+    market_catalog = {}
+    for competition in competitions:
+        for market in competition.get("markets") or []:
+            row = market_catalog.setdefault(market["key"], {"key": market["key"], "label": market["label"],
+                                                            "type": market["type"], "competitions": 0, "runners": 0})
+            row["competitions"] += 1
+            row["runners"] += market.get("runnerCount") or 0
+    base.update({
+        "competitions": competitions, "candidates": all_candidates[:300],
+        "marketCatalog": sorted(market_catalog.values(), key=lambda x: (x["type"], x["label"])),
+        "errors": errors[:12], "addonRequired": addon_required,
+        "apiCallsThisLoad": api_calls, "cacheAgeSeconds": max(ages) if ages else 0,
+        "usage": usage_count("oddsApiIo"),
+        "summary": {
+            "competitionsScanned": len(competitions),
+            "competitionsWithMarkets": sum(1 for c in competitions if c.get("marketCount")),
+            "markets": sum(c.get("marketCount") or 0 for c in competitions),
+            "runners": sum(c.get("runnerCount") or 0 for c in competitions),
+            "candidates": len(all_candidates),
+            "teamCandidates": sum(1 for c in all_candidates if c.get("participantType") == "team"),
+            "playerCandidates": sum(1 for c in all_candidates if c.get("participantType") == "player"),
+            "teamMarkets": sum(1 for c in competitions for m in c.get("markets") or [] if m.get("type") == "team"),
+            "playerMarkets": sum(1 for c in competitions for m in c.get("markets") or [] if m.get("type") == "player"),
+        },
+    })
+    if addon_required and not all_candidates:
+        base["message"] = "Odds-API.io devuelve 403 en cuotas de futuros: falta activar el add-on Outrights o el plan no lo incluye."
+    elif errors and not all_candidates:
+        base["message"] = "Se cargó la lista, pero fallaron cuotas en algunas competiciones. Revisa los avisos."
+    return base
+
+@app.get("/api/futures")
+async def futures(request: Request, scope: str = "priority", league: str = "", force: int = 0):
+    require_auth(request)
+    data = await _futures_data(scope, league, force)
+    return {"source": "oddsApiIo", "age_seconds": data.get("cacheAgeSeconds") or 0, "data": data}
+
+def _future_parse_results(payload, league_slug):
+    outrights = _future_rows(payload, ("outrights", "data"))
+    competitions = []
+    for outright in outrights:
+        league_obj = outright.get("league") if isinstance(outright.get("league"), dict) else {}
+        slug = str(league_obj.get("slug") or league_slug or "")
+        label = (_FUTURES_CATALOG_MAP.get(slug) or {}).get("label") or league_obj.get("name") or slug
+        markets = []
+        for market in outright.get("markets") or []:
+            if not isinstance(market, dict):
+                continue
+            key = str(market.get("name") or market.get("key") or "").strip()
+            winners = []
+            for winner in market.get("winners") or []:
+                if isinstance(winner, dict):
+                    winners.append({"participantId": str(winner.get("participantId") or winner.get("id") or ""),
+                                    "name": str(winner.get("name") or "")})
+                elif winner:
+                    winners.append({"participantId": "", "name": str(winner)})
+            if key and winners:
+                markets.append({"key": key, "label": _future_market_label(key, key),
+                                "type": _future_market_type(key, [w["participantId"] for w in winners], set()),
+                                "settledAt": market.get("settledAt"), "winners": winners})
+        if markets:
+            competitions.append({"slug": slug, "label": label, "outrightId": str(outright.get("id") or ""),
+                                 "status": outright.get("status"), "markets": markets})
+    return competitions
+
+async def _futures_results_data(league, force=0):
+    league = str(league or "").strip()
+    if not re.fullmatch(r"[a-z0-9-]{2,80}", league):
+        raise HTTPException(status_code=400, detail="Competición de futuros no permitida")
+    base = {"configured": bool(KEYS.get("oddsApiIo")), "league": league,
+            "label": (_FUTURES_CATALOG_MAP.get(league) or {}).get("label") or league,
+            "competitions": [], "usage": usage_count("oddsApiIo"), "cap": CAPS["oddsApiIo"]}
+    if not KEYS.get("oddsApiIo"):
+        base["message"] = "Falta ODDS_API_IO_KEY en Render."
+        return base
+    try:
+        hit = await _odds_api_io_get("/outrights/results",
+                                     {"sport": "football", "league": league, "kind": "season"},
+                                     "oddsapiio:outright-results:v37:" + league, 24 * 3600, force)
+    except HTTPException as e:
+        detail = str(e.detail)
+        base["error"] = detail
+        base["addonRequired"] = "HTTP 403" in detail
+        base["message"] = "No se pudieron cargar resultados de futuros."
+        base["usage"] = usage_count("oddsApiIo")
+        return base
+    base["competitions"] = _future_parse_results(hit.get("data"), league)
+    base["ageSeconds"] = hit.get("age_seconds") or 0
+    base["usage"] = usage_count("oddsApiIo")
+    if not base["competitions"]:
+        base["message"] = "Todavía no hay mercados de futuros liquidados en esta competición."
+    return base
+
+@app.get("/api/futures/results")
+async def futures_results(request: Request, league: str = "spain-laliga", force: int = 0):
+    require_auth(request)
+    data = await _futures_results_data(league, force)
+    return {"source": "oddsApiIo", "age_seconds": data.get("ageSeconds") or 0, "data": data}
+
 HTML = r"""
 <!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Value Studio</title>
@@ -6793,7 +8233,8 @@ details.league-picker{margin-top:14px;border-top:1px solid #22385e;padding-top:1
 .stat-cards{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:12px 0}.stat-card{background:#0b1930;border:1px solid #22385e;border-radius:15px;padding:14px;line-height:1.55}.stat-card b{font-size:17px}
 .pick-card{background:#0b1930;border:1px solid #22385e;border-radius:15px;padding:14px;margin:10px 0}.control-box{background:#081426;border:1px solid #166534;border-radius:15px;padding:13px;margin-bottom:12px;line-height:1.5}.control-box b{color:#86efac}.breakdown{margin:14px 0}.breakdown details{margin:10px 0}.table-wrap{overflow-x:auto}.table-wrap table{min-width:560px}.profit-chart{width:100%;height:120px;background:#081426;border:1px solid #22385e;border-radius:14px;margin:10px 0}.pick-tags{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}.pick-tag{background:#13243f;border:1px solid #2b4166;border-radius:999px;padding:4px 8px;font-size:12px;font-weight:800;color:#cbd8ec}.pick-head{display:flex;justify-content:space-between;gap:10px}.pick-controls{display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:8px;margin-top:11px;align-items:end}.pick-controls label{color:#93a7c7;font-size:12px;font-weight:800}
 table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;border-bottom:1px solid #22385e;text-align:left}.ok{color:#4ade80}.warn{color:#fbbf24}.bad{color:#f87171}
-.bottom-nav{position:fixed;left:0;right:0;bottom:0;z-index:40;display:grid;grid-template-columns:repeat(5,1fr);background:rgba(8,20,38,.97);border-top:1px solid #22385e;padding:7px 6px calc(7px + env(safe-area-inset-bottom))}.bottom-nav button{background:transparent;color:#8fa3c2;padding:7px 2px;font-size:12px;border-radius:11px}.bottom-nav button span{display:block;font-size:20px;line-height:1;margin-bottom:3px}.bottom-nav button.active{background:#12325f;color:#fff}
+.future-controls{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:12px 0}.future-scope{display:flex;flex-wrap:wrap;gap:8px}.future-scope button.active{background:#16a34a;color:#fff;border-color:#16a34a}.future-offers{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}.future-offer{border:1px solid #2b4a78;border-radius:999px;padding:4px 8px;font-size:12px;color:#c8d7f2;background:#0a1a31}.future-offer.spain{border-color:#22c55e;color:#bbf7d0}.future-offer.sharp{border-color:#f59e0b;color:#fde68a}.future-table-wrap{overflow-x:auto;margin-top:10px}.future-table{width:100%;border-collapse:collapse;min-width:680px}.future-table th,.future-table td{padding:8px;border-bottom:1px solid #22385e;text-align:left;vertical-align:top}.future-table th{color:#93a7c7;font-size:12px;text-transform:uppercase;letter-spacing:.04em}@media(max-width:760px){.future-controls{grid-template-columns:1fr 1fr}}
+.bottom-nav{position:fixed;left:0;right:0;bottom:0;z-index:40;display:grid;grid-template-columns:repeat(6,1fr);background:rgba(8,20,38,.97);border-top:1px solid #22385e;padding:7px 6px calc(7px + env(safe-area-inset-bottom))}.bottom-nav button{background:transparent;color:#8fa3c2;padding:7px 1px;font-size:11px;border-radius:11px}.bottom-nav button span{display:block;font-size:20px;line-height:1;margin-bottom:3px}.bottom-nav button.active{background:#12325f;color:#fff}
 .side-nav{display:none}
 @media(max-width:640px){body{padding-left:10px;padding-right:10px}.hero{display:block;padding:20px}.hero .primary{width:100%;margin-top:8px}.kpi-grid{grid-template-columns:repeat(2,1fr)}.action-grid{grid-template-columns:1fr 1fr}.action{min-height:132px;padding:15px}.form-grid{grid-template-columns:1fr 1fr}.preset-row{grid-template-columns:1fr 1fr}.league-actions{grid-template-columns:1fr}.toggle-row{grid-template-columns:1fr}.market-row{grid-template-columns:1fr}.nextgoal{grid-template-columns:repeat(3,1fr)}.vs-grid{grid-template-columns:1fr}.vs{margin:0 auto}.stat-cards{grid-template-columns:1fr}.pick-controls{grid-template-columns:1fr 1fr}.fixture-card{grid-template-columns:58px 1fr auto;padding:12px}.teams{font-size:16px}.odds-box .price{font-size:21px}.screen-head{align-items:flex-start}.brand span{display:none}}
 @media(min-width:920px){body{padding-left:238px;padding-bottom:34px}.bottom-nav{display:none}.side-nav{display:flex;flex-direction:column;gap:7px;position:fixed;left:0;top:0;bottom:0;width:218px;padding:84px 16px 18px;background:#081426;border-right:1px solid #1c2f4f;z-index:20}.side-nav button{text-align:left;background:transparent;color:#9db0cf;padding:13px 14px}.side-nav button.active{background:#12325f;color:#fff}.topbar{margin-left:-224px;padding-left:18px;padding-right:18px}}
@@ -6827,10 +8268,11 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 .bp-strip{display:flex;flex-wrap:wrap;gap:7px;margin-top:9px}
 .bp-strip span{background:#0b1930;border:1px solid #22385e;border-radius:999px;padding:6px 10px;font-size:13px}
 </style></head><body>
-<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 36</div></header>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Futuros · Directo · Sistemas</span></div></div><div class="version">Versión 38</div></header>
 <nav class="side-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
+<button data-nav="futuros" onclick="showScreen('futuros')">◎&nbsp; Futuros</button>
 <button data-nav="directo" onclick="showScreen('directo')">●&nbsp; Directo</button>
 <button data-nav="explorador" onclick="showScreen('explorador')">◉&nbsp; Explorador</button>
 <button data-nav="sistemas" onclick="showScreen('sistemas')">≡&nbsp; Sistemas</button>
@@ -6839,7 +8281,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 </nav>
 <main>
 <section id="screen-inicio" class="screen active">
-<div class="hero"><div><p class="eyebrow">SIN 1X2 · FILTRO DURO · SI NO HAY VALUE, NO SE APUESTA</p><h1>Picks que pasan filtro, máximo 3</h1><p>Reviso todas las ligas activas y busco value con probabilidad calibrada del 65% o más: mercado sin margen mezclado con modelo propio por mercado, xG, forma, estadísticas StatsHub MCP por mercado si está conectado (web de respaldo), alineaciones StatsHub/Sofascore, bajas y árbitro. El 1X2 solo se usa como referencia para calcular probabilidades, nunca como pick.</p></div><button class="primary" onclick="generateDailyPicks()">Buscar picks de hoy</button></div>
+<div class="hero"><div><p class="eyebrow">SIN 1X2 · FILTRO DURO · SI NO HAY VALUE, NO SE APUESTA</p><h1>Picks que pasan filtro, máximo 3</h1><p>Reviso todas las ligas activas y busco value con probabilidad calibrada del 65% o más: mercado sin margen mezclado con modelo propio por mercado, xG, forma, estadísticas StatsHub MCP por mercado si está conectado (web de respaldo), alineaciones StatsHub/Sofascore, bajas y árbitro. OddsDirect revisa todos sus mercados y el 1X2 queda fuera. El 1X2 solo se usa como referencia para calcular probabilidades, nunca como pick.</p></div><button class="primary" onclick="generateDailyPicks()">Buscar picks de hoy</button></div>
 <div id="dailyPicksHome"></div>
 <div id="homeProfileBar"></div>
 <div class="kpi-grid">
@@ -6850,6 +8292,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 </div>
 <div class="action-grid">
 <button class="action" onclick="showScreen('prepartido')"><span class="icon">▦</span><b>Prepartido</b><span>Cupón y value en goles, ambos marcan, hándicap, córners y tarjetas.</span></button>
+<button class="action" onclick="showScreen('futuros')"><span class="icon">◎</span><b>Futuros</b><span>Ganador, Top 2/4/6, descenso, ascenso, goleador y asistente contra consenso.</span></button>
 <button class="action" onclick="openLive()"><span class="icon">●</span><b>Directo</b><span>Partidos en juego, marcador, minuto y filtros rápidos.</span></button>
 <button class="action" onclick="showScreen('explorador')"><span class="icon">◉</span><b>Explorador</b><span>Forma de los equipos, H2H, goles y ambos marcan.</span></button>
 <button class="action" onclick="showScreen('sistemas')"><span class="icon">≡</span><b>Sistemas</b><span>Tus picks, beneficio, yield y cuota de cierre.</span></button>
@@ -6923,6 +8366,34 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <details class="league-picker"><summary>Buscar una liga concreta</summary><div class="league-actions"><select id="league"><optgroup label="España"><option value="soccer_spain_la_liga">LaLiga</option><option value="soccer_spain_segunda_division">Segunda</option><option value="soccer_spain_copa_del_rey">Copa del Rey</option></optgroup><optgroup label="Inglaterra"><option value="soccer_epl">Premier League</option><option value="soccer_efl_champ">Championship</option><option value="soccer_england_league1">League One</option><option value="soccer_england_league2">League Two</option><option value="soccer_fa_cup">FA Cup</option><option value="soccer_england_efl_cup">EFL Cup</option><option value="soccer_england_efl_trophy">EFL Trophy</option></optgroup><optgroup label="Italia"><option value="soccer_italy_serie_a">Serie A</option><option value="soccer_italy_serie_b">Serie B</option><option value="soccer_italy_coppa_italia">Coppa Italia</option></optgroup><optgroup label="Alemania"><option value="soccer_germany_bundesliga">Bundesliga</option><option value="soccer_germany_bundesliga2">Bundesliga 2</option><option value="soccer_germany_dfb_pokal">DFB Pokal</option><option value="soccer_germany_liga3">Liga 3 Alemania</option><option value="soccer_germany_bundesliga_women">Bundesliga femenina</option></optgroup><optgroup label="Francia"><option value="soccer_france_ligue_one">Ligue 1</option><option value="soccer_france_ligue_two">Ligue 2</option><option value="soccer_france_coupe_de_france">Copa de Francia</option></optgroup><optgroup label="Resto de Europa"><option value="soccer_netherlands_eredivisie">Eredivisie</option><option value="soccer_portugal_primeira_liga">Primeira Liga</option><option value="soccer_belgium_first_div">Bélgica</option><option value="soccer_spl">Escocia</option><option value="soccer_austria_bundesliga">Austria</option><option value="soccer_switzerland_superleague">Suiza</option><option value="soccer_turkey_super_league">Turquía</option><option value="soccer_greece_super_league">Grecia</option><option value="soccer_poland_ekstraklasa">Polonia</option><option value="soccer_denmark_superliga">Dinamarca</option><option value="soccer_norway_eliteserien">Noruega</option><option value="soccer_sweden_allsvenskan">Suecia</option><option value="soccer_sweden_superettan">Superettan Suecia</option><option value="soccer_finland_veikkausliiga">Finlandia</option><option value="soccer_league_of_ireland">Irlanda</option><option value="soccer_russia_premier_league">Rusia</option></optgroup><optgroup label="UEFA y selecciones Europa"><option value="soccer_uefa_champs_league">Champions League</option><option value="soccer_uefa_europa_league">Europa League</option><option value="soccer_uefa_europa_conference_league">Conference League</option><option value="soccer_uefa_nations_league">Nations League</option><option value="soccer_uefa_champs_league_qualification">Previa Champions</option><option value="soccer_uefa_champs_league_women">Champions femenina</option><option value="soccer_uefa_european_championship">Eurocopa</option><option value="soccer_uefa_euro_qualification">Clasificación Eurocopa</option><option value="soccer_fifa_world_cup_qualifiers_europe">Clasificación Mundial Europa</option></optgroup><optgroup label="Extra Europa (segunda fuente)"><option value="extra:chequia">Chequia extra</option><option value="extra:croacia">Croacia extra</option><option value="extra:serbia">Serbia extra</option><option value="extra:rumania">Rumanía extra</option><option value="extra:hungria">Hungría extra</option><option value="extra:eslovaquia">Eslovaquia extra</option><option value="extra:eslovenia">Eslovenia extra</option><option value="extra:bulgaria">Bulgaria extra</option><option value="extra:ucrania">Ucrania extra</option><option value="extra:israel">Israel extra</option><option value="extra:chipre">Chipre extra</option><option value="extra:islandia">Islandia extra</option><option value="extra:estonia">Estonia extra</option></optgroup><optgroup label="Resto del mundo"><option value="soccer_usa_mls">MLS</option><option value="soccer_mexico_ligamx">Liga MX</option><option value="soccer_brazil_campeonato">Brasil Serie A</option><option value="soccer_brazil_serie_b">Brasil Serie B</option><option value="soccer_argentina_primera_division">Argentina</option><option value="soccer_chile_campeonato">Chile</option><option value="soccer_conmebol_copa_libertadores">Libertadores</option><option value="soccer_conmebol_copa_sudamericana">Sudamericana</option><option value="soccer_japan_j_league">Japón</option><option value="soccer_korea_kleague1">Corea del Sur</option><option value="soccer_australia_aleague">Australia</option><option value="soccer_saudi_arabia_pro_league">Arabia Saudí</option><option value="soccer_china_superleague">China</option><option value="soccer_africa_cup_of_nations">Copa África</option><option value="soccer_fifa_world_cup">Mundial</option><option value="soccer_fifa_world_cup_qualifiers_south_america">Clasificación Mundial Sudamérica</option><option value="soccer_fifa_world_cup_womens">Mundial femenino</option><option value="soccer_fifa_club_world_cup">Mundial de Clubes</option><option value="soccer_concacaf_gold_cup">Copa Oro</option><option value="soccer_concacaf_leagues_cup">Leagues Cup</option><option value="soccer_conmebol_copa_america">Copa América</option></optgroup></select><button onclick="loadOdds()">Cargar liga</button><button class="ghost" onclick="loadOdds(1)">Actualizar</button></div></details>
 </div>
 <div id="odds"><div class="empty"><b>Todavía no has buscado</b>Pulsa Buscar para cargar el cupón de todas las ligas activas.<br><br><button class="primary" onclick="scanSelected()">Buscar value</button></div></div>
+</section>
+
+
+<section id="screen-futuros" class="screen">
+<div class="screen-head"><div><h2>Futuros</h2><p>Equipos y jugadores: ganador, Top 2/4/5/6/10, descenso, descenso directo, ascenso, llegar a la final, fase liga, máximo goleador y máximo asistente. Si la API añade otro mercado season, entra solo.</p></div><button class="primary" id="futuresLoadBtn" onclick="loadFutures(false)">Cargar futuros</button></div>
+<div class="panel">
+<div class="future-scope" role="group" aria-label="Ámbito de futuros">
+<button class="ghost active" data-future-scope="priority" onclick="setFutureScope('priority')">Prioritarias</button>
+<button class="ghost" data-future-scope="all" onclick="setFutureScope('all')">Todas las competiciones</button>
+<button class="ghost" data-future-scope="league" onclick="setFutureScope('league')">Una competición</button>
+<button class="ghost" onclick="loadFutures(true)">Actualizar cuotas</button>
+<button class="ghost" onclick="loadFutureResults(false)">Ver liquidados</button>
+</div>
+<div class="future-controls">
+<div class="field"><label>Competición</label><select id="futureLeague" onchange="futureLeagueChanged()"></select></div>
+<div class="field"><label>Tipo</label><select id="futureType" onchange="renderFutures()"><option value="">Equipos y jugadores</option><option value="team">Solo equipos</option><option value="player">Solo jugadores</option></select></div>
+<div class="field"><label>Mercado</label><select id="futureMarket" onchange="renderFutures()"><option value="">Todos los mercados</option></select></div>
+<div class="field"><label>Buscar equipo o jugador</label><input id="futureSearch" placeholder="Ej. Mbappé, Real Madrid" oninput="renderFutures()"></div>
+<div class="field"><label>Value prudente mínimo</label><select id="futureMinEdge" onchange="renderFutures()"><option value="0.015">1,5% o más</option><option value="0.025">2,5% o más</option><option value="0.04">4% o más</option><option value="0">Todos los candidatos</option></select></div>
+<div class="field"><label>Ordenar por</label><select id="futureSort" onchange="renderFutures()"><option value="score">Score</option><option value="edge">Value prudente</option><option value="prob">Probabilidad consenso</option><option value="price">Cuota</option><option value="league">Competición</option></select></div>
+</div>
+<label style="display:flex;gap:8px;align-items:center;color:#c8d7f2;font-weight:700"><input id="futureOnlySpain" type="checkbox" checked onchange="renderFutures()" style="width:auto"> Solo cuota ejecutable en casa española</label>
+<p class="detail-note">Método: cada casa se normaliza sin margen según cuántos ganadores tiene el mercado; el consenso excluye la casa elegida y pondera más a Pinnacle/ON Sharp/Betfair Exchange si están seleccionadas. El value se recorta fuerte, más en jugadores porque la lista de goleadores/asistentes suele venir incompleta y puede haber empate/dead-heat. Caché: lista 6 h y cuotas 12 h para no quemar la API. Actualizar fuerza llamada nueva.</p>
+<div id="futuresSummary" style="margin-top:12px"><div class="empty"><b>Futuros sin cargar</b>Al entrar se cargan las prioritarias desde caché si existe. Para ver todo el catálogo pulsa Todas las competiciones.</div></div>
+</div>
+<div id="futuresCandidates"></div>
+<div id="futuresBoard" style="margin-top:14px"></div>
+<div id="futuresResults" style="margin-top:14px"></div>
 </section>
 
 <section id="screen-directo" class="screen">
@@ -7092,12 +8563,13 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
 <div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100" onchange="setBank(this.value)"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
 <div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas con partidos en 36 h (preflight gratuito) y el radar OddsPapi Bet365.es vs Pinnacle. 2. Elige 8 candidatos mezclando principales y resto de ligas, comprueba mínimo 4 a fondo y, si no salen 3 picks con probabilidad calibrada del 65% o más, sigue hasta 8. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula modelo propio por mercado con forma ponderada, xG real en ligas top cuando responde o xG estimado por tiros, estadísticas StatsHub MCP de goles, córners, tarjetas, tiros y faltas si está conectado (web pública de respaldo), alineaciones previstas StatsHub y confirmadas Sofascore/API-Football, bajas/dudosos y árbitro con histórico si existe. 5. Mezcla mercado y modelo en una probabilidad calibrada y ordena solo picks sin 1X2 con calibrada ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Escaneos programados V29</b><div class="muted">En Alarmas puedes fijar horas. El servidor revisa ligas con partidos en 36 h sin pagar las vacías, comprueba 6 candidatos con los 5 mercados, suma el radar OddsPapi gratis y guarda alertas nuevas sin repetir la misma. Ritmo mensual para no quemar Odds API. Si Render gratuito duerme, recupera el escaneo al despertar dentro de 3 h.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
-<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 36 integra la suite tipo BetPractice (perfiles, cuota real, PPP, rachas, explorador Market Analysis/NextGoal/Head2Head, backtesting, comunidad y alarmas generales) sobre la V35. Prueba OddsDirect por pasos con peticiones ligeras, timeout largo y diagnóstico del paso que falla. OddsDirect en modo prueba para contrastar cuotas Bet365 .com contra bet365.es antes de usarlas en picks. Cobertura real: escáner con todas las ligas activas que devuelva la API y partidos en 48 h, radar OddsPapi con relleno de catálogo hasta 9 ligas, conteo honesto de errores y extra desactivadas, StatsHub con guardado permanente cifrado, FootballOdds demo desactivado y ritmo mensual de créditos. Calculadora en directo con histórico de equipos, rangos de probabilidad y fiabilidad según el contexto. Scoremer como fuente de directo por enlace del partido para rellenar minuto, marcador, córners, tarjetas, rojas y tiros a puerta. Calculadora en directo con minuto, marcador, córners y tarjetas. Picks del día y alertas revisando todas las ligas activas. StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
+<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 38 integra OddsDirect en picks diarios y alertas: recorre todos los mercados que devuelva Bet365.com, sin 1X2, los modela con StatsHub de equipo y jugador, descuenta el margen completo y exige calibrada ≥65%, mercado ≥58%, value ≥3% y cuota 1,10-2,10. La cuota se confirma en bet365.es. La V37 integra futuros de temporada Odds-API.io: todos los mercados season que devuelva la API, equipos y jugadores, consenso sin margen, mejor cuota española, guardado en seguimiento y liquidación por resultados. Sobre la V36 con la suite tipo BetPractice (perfiles, cuota real, PPP, rachas, explorador Market Analysis/NextGoal/Head2Head, backtesting, comunidad y alarmas generales) sobre la V35. Prueba OddsDirect por pasos con peticiones ligeras, timeout largo y diagnóstico del paso que falla. OddsDirect en modo prueba para contrastar cuotas Bet365 .com contra bet365.es antes de usarlas en picks. Cobertura real: escáner con todas las ligas activas que devuelva la API y partidos en 48 h, radar OddsPapi con relleno de catálogo hasta 9 ligas, conteo honesto de errores y extra desactivadas, StatsHub con guardado permanente cifrado, FootballOdds demo desactivado y ritmo mensual de créditos. Calculadora en directo con histórico de equipos, rangos de probabilidad y fiabilidad según el contexto. Scoremer como fuente de directo por enlace del partido para rellenar minuto, marcador, córners, tarjetas, rojas y tiros a puerta. Calculadora en directo con minuto, marcador, córners y tarjetas. Picks del día y alertas revisando todas las ligas activas. StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
 </section>
 </main>
 <nav class="bottom-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')"><span>⌂</span>Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')"><span>▦</span>Prepartido</button>
+<button data-nav="futuros" onclick="showScreen('futuros')"><span>◎</span>Futuros</button>
 <button data-nav="directo" onclick="openLive()"><span>●</span>Directo</button>
 <button data-nav="sistemas" onclick="showScreen('sistemas')"><span>≡</span>Sistemas</button>
 <button data-nav="mas" onclick="showScreen('mas')"><span>☰</span>Más<em id="alarmBadgeBottom" class="nav-badge" hidden>0</em></button>
@@ -8526,7 +9998,9 @@ function dailyPickCard(p,rank){
     +(p.autoStats?renderAutoStats(p.autoStats,p.home,p.away):'')
     +((p.autoSupport||0)!==0?'<div class="support '+((p.autoSupport||0)>1?'pos':(p.autoSupport||0)<-1?'neg':'neu')+'">Forma automática: '+((p.autoSupport||0)>1?'apoya este pick':(p.autoSupport||0)<-1?'va en contra, ojo':'neutra')+'</div>':'')
     +'<div style="margin-top:11px;display:flex;gap:8px;flex-wrap:wrap">'+marketPickButton(p,'primary')
-    +(p.leagueKey&&!String(p.leagueKey).startsWith('provider:')&&!String(p.leagueKey).startsWith('extra:')&&p.eventId
+    +(String(p.leagueKey||'').startsWith('oddsdirect:')
+      ?'<button class="ghost" onclick="generateDailyPicks()">Confirmar en bet365.es y refrescar</button>'
+      :p.leagueKey&&!String(p.leagueKey).startsWith('provider:')&&!String(p.leagueKey).startsWith('extra:')&&p.eventId
       ?'<button class="ghost" onclick="confirmPickOdds(this)" data-league="'+esc(p.leagueKey)+'" data-event="'+esc(p.eventId)+'" data-selection="'+esc(p.selection)+'" data-marketkey="'+esc(p.marketKey||'')+'" data-point="'+(p.point===null||p.point===undefined?'':p.point)+'" data-side="'+esc(p.side||'')+'" data-minprice="'+(ex.minPrice||'')+'">Confirmar cuota ahora</button>'
       :'<button class="ghost" onclick="loadProviderRadar(true);showScreen(\'prepartido\')">Refrescar radar</button>')
     +'</div></article>';
@@ -8542,6 +10016,9 @@ function renderDailyPicks(data){
   const providerNote=data&&data.provider
     ? ' · radar '+(data.provider.leagues||0)+' ligas · '+(data.provider.fixtures||0)+' partidos vistos'+(data.provider.sourceMode==='oddspapi-free'?' (OddsPapi gratis)':'')
     : '';
+  const odNote=data&&data.provider&&data.provider.oddsDirect
+    ? ' · OddsDirect '+(data.provider.oddsDirect.fixturesChecked||0)+' partidos · '+(data.provider.oddsDirect.marketKeysSeen||0)+' tipos de mercado · '+(data.provider.oddsDirect.selectionsSeen||0)+' selecciones, sin 1X2'
+    : '';
   const scan=data&&data.scanStats;
   const lowCoverage=generatedToday&&!checked&&(!(data&&data.scannedEvents)||(scan&&!scan.coverageOk));
   const quotaOut=!!(scan&&(scan.quotaExhausted||scan.remainingReal===0));
@@ -8556,10 +10033,10 @@ function renderDailyPicks(data){
   const html=!hasPicks
     ? '<div class="daily-panel"><div class="daily-head"><div><h2>Picks que pasan filtro · máx 3</h2><p>Sin 1X2 · calibrada ≥65% · value calibrado ≥3% · cuota fresca en España/Betfair.</p></div><button class="primary" onclick="generateDailyPicks()">'+(generatedToday?'Actualizar':'Lanzar ahora')+'</button></div>'+dailyBankRow()
       +(generatedToday
-        ? '<div class="empty"><b>'+(quotaOut?'Sin créditos de cuotas':lowCoverage?'Sin cobertura suficiente':'Hoy no se apuesta')+'</b>'+(quotaOut?'The Odds API está a 0 créditos, así que el escáner de mercados está parado. El radar gratuito sigue mirando Bet365.es contra Pinnacle'+providerNote+'. Si sale algo que pase filtro, aparecerá aquí.':lowCoverage?'No ha aparecido ningún partido revisable en las próximas 48 h'+providerNote+'. No es lo mismo que no haya value: sin cobertura no se apuesta, pero tampoco se puede decir que el filtro haya mirado todo.':'Ningún pick pasa el filtro completo tras revisar '+checked+' partidos a fondo'+providerNote+'. Forzar 3 picks sería inventar value.')+partialNote+(generatedTime?'<br><br>Última revisión: '+generatedTime:'')+'</div>'
+        ? '<div class="empty"><b>'+(quotaOut?'Sin créditos de cuotas':lowCoverage?'Sin cobertura suficiente':'Hoy no se apuesta')+'</b>'+(quotaOut?'The Odds API está a 0 créditos, así que el escáner de mercados está parado. El radar gratuito sigue mirando Bet365.es contra Pinnacle'+providerNote+'. Si sale algo que pase filtro, aparecerá aquí.':lowCoverage?'No ha aparecido ningún partido revisable en las próximas 48 h'+providerNote+'. No es lo mismo que no haya value: sin cobertura no se apuesta, pero tampoco se puede decir que el filtro haya mirado todo.':'Ningún pick pasa el filtro completo tras revisar '+checked+' partidos a fondo'+providerNote+odNote+'. Forzar 3 picks sería inventar value.')+partialNote+(generatedTime?'<br><br>Última revisión: '+generatedTime:'')+'</div>'
         : '<div class="empty"><b>Se lanzan solos al abrir</b>Si hoy todavía no están hechos, la app los prepara automáticamente. También puedes lanzarlos ahora.</div>')
       +watchHtml+'</div>'
-    : '<div class="daily-panel"><div class="daily-head"><div><h2>'+(data.date===today?'Picks que pasan filtro · máx 3':'Últimos picks que pasaron filtro')+'</h2><p>Sin 1X2 · '+checked+' partidos a fondo'+providerNote+(generatedTime?' · '+generatedTime:'')+'</p></div><button class="ghost" onclick="generateDailyPicks()">Actualizar</button></div>'
+    : '<div class="daily-panel"><div class="daily-head"><div><h2>'+(data.date===today?'Picks que pasan filtro · máx 3':'Últimos picks que pasaron filtro')+'</h2><p>Sin 1X2 · '+checked+' partidos a fondo'+providerNote+odNote+(generatedTime?' · '+generatedTime:'')+'</p></div><button class="ghost" onclick="generateDailyPicks()">Actualizar</button></div>'
       +dailyBankRow()+'<div class="daily-grid">'+picks.map((p,i)=>dailyPickCard(p,i+1)).join('')+'</div>'
       +(picks.length<3?'<p class="warn">Solo '+picks.length+' pick(s) pasan el filtro. No completo hasta 3 con picks flojos.</p>':'')
       +watchHtml
@@ -8574,8 +10051,36 @@ function renderDailyLoading(text){
 function loadStoredDailyPicks(){
   try{
     const data=JSON.parse(localStorage.getItem('dailyPicksV12')||'null');
-    return data&&data.version>=35?data:null;
+    return data&&data.version>=38?data:null;
   }catch(e){return null;}
+}
+
+async function fetchExternalDailyPicks(target){
+  let providerInfo=null;
+  const settled=await Promise.allSettled([
+    api('/api/provider-value?kind=value'),
+    api('/api/provider-value?kind=early'),
+    api('/api/oddsdirect/daily-picks?limit=6')
+  ]);
+  const rv=settled[0].status==='fulfilled'?settled[0].value:null;
+  const re=settled[1].status==='fulfilled'?settled[1].value:null;
+  const od=settled[2].status==='fulfilled'?settled[2].value:null;
+  if(rv||od){
+    providerInfo={demo:!!(rv&&rv.data&&rv.data.demo),leagues:(rv&&rv.data&&rv.data.leagues)||0,
+      fixtures:(rv&&rv.data&&rv.data.fixtures)||0,leagueNames:(rv&&rv.data&&rv.data.leagueNames)||[],
+      sourceMode:(rv&&rv.data&&rv.data.sourceMode)||'',
+      oddsDirect:od&&od.data?{fixturesChecked:od.data.fixturesChecked||0,fixturesSeen:od.data.fixturesSeen||0,
+        selectionsSeen:od.data.selectionsSeen||0,marketKeysSeen:od.data.marketKeysSeen||0,
+        modelledGroups:od.data.modelledGroups||0,remainingReal:od.data.remainingReal??null,
+        message:od.data.message||''}:null};
+  }
+  [rv,re].forEach(r=>{((r&&r.data&&r.data.picks)||[]).forEach(p=>{
+    if(p.market!=='1X2'&&(p.calibratedProb||0)>=0.60)target.push(p);
+  });});
+  ((od&&od.data&&od.data.picks)||[]).forEach(p=>{
+    if(p.market!=='1X2'&&p.source==='oddsDirect'&&(p.calibratedProb||0)>=0.60)target.push(p);
+  });
+  return providerInfo;
 }
 let dailyRunning=false;
 async function generateDailyPicks(auto=false){
@@ -8589,23 +10094,15 @@ async function generateDailyPicks(auto=false){
   if(!analysed){renderDailyPicks(loadStoredDailyPicks());return;}
   const candidates=selectDailyCandidates(analysed,6);
   if(!candidates.length){
-    let providerInfo=null;const radarPicks=[];
-    try{
-      const [rv,re]=await Promise.all([api('/api/provider-value?kind=value'),api('/api/provider-value?kind=early')]);
-      providerInfo={demo:!!(rv.data&&rv.data.demo),leagues:(rv.data&&rv.data.leagues)||0,fixtures:(rv.data&&rv.data.fixtures)||0,leagueNames:(rv.data&&rv.data.leagueNames)||[],sourceMode:(rv.data&&rv.data.sourceMode)||''};
-      [rv,re].forEach(r=>{((r.data&&r.data.picks)||[]).forEach(p=>{if(p.market!=='1X2'&&(p.calibratedProb||0)>=0.60)radarPicks.push(p);});});
-    }catch(e){}
+    const radarPicks=[];
+    const providerInfo=await fetchExternalDailyPicks(radarPicks);
     const topPicks=selectTopDailyPicks(radarPicks);
-    const data={version:36,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(radarPicks,topPicks)};
+    const data={version:38,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:(providerInfo&&providerInfo.oddsDirect?providerInfo.oddsDirect.fixturesChecked||0:0),scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(radarPicks,topPicks)};
     registerDailyPicks(data.picks);
     localStorage.setItem('dailyPicksV12',JSON.stringify(data));renderDailyPicks(data);return;
   }
-  const allPicks=[];let checked=0,providerInfo=null;
-  try{
-    const [rv,re]=await Promise.all([api('/api/provider-value?kind=value'),api('/api/provider-value?kind=early')]);
-    providerInfo={demo:!!(rv.data&&rv.data.demo),leagues:(rv.data&&rv.data.leagues)||0,fixtures:(rv.data&&rv.data.fixtures)||0,leagueNames:(rv.data&&rv.data.leagueNames)||[],sourceMode:(rv.data&&rv.data.sourceMode)||''};
-    [rv,re].forEach(r=>{((r.data&&r.data.picks)||[]).forEach(p=>{if(p.market!=='1X2'&&(p.calibratedProb||0)>=0.60)allPicks.push(p);});});
-  }catch(e){}
+  const allPicks=[];let checked=0;
+  const providerInfo=await fetchExternalDailyPicks(allPicks);
   for(let i=0;i<candidates.length;i++){
     const item=candidates[i];
     renderDailyLoading((i>=4?'Buscando más opciones con calibrada ≥65% ':'Comprobando mercados y forma automática ')+(i+1)+'/'+candidates.length+': '+item.ev.home_team+' - '+item.ev.away_team);
@@ -8622,7 +10119,7 @@ async function generateDailyPicks(auto=false){
   }
   lastMeta='Picks que pasan filtro · sin 1X2 · calibrada ≥65% · '+checked+' partidos a fondo';
   renderOdds(lastAnalysed,lastMeta);
-  const topPicks=selectTopDailyPicks(allPicks);const data={version:36,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(allPicks,topPicks)};
+  const topPicks=selectTopDailyPicks(allPicks);const data={version:38,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:checked+(providerInfo&&providerInfo.oddsDirect?providerInfo.oddsDirect.fixturesChecked||0:0),scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(allPicks,topPicks)};
   [...data.picks,...(data.watch||[])].forEach(p=>{if(p.strongModel)delete p.strongModel.matrix;});
   registerDailyPicks(data.picks);
   localStorage.setItem('dailyPicksV12',JSON.stringify(data));
@@ -8635,9 +10132,9 @@ async function generateDailyPicks(auto=false){
 function autoDailyOnOpen(){
   const today=madridDateKey(Date.now());
   const stored=loadStoredDailyPicks();
-  if(stored&&stored.date===today&&stored.version>=35)return;
-  if(localStorage.getItem('dailyAutoAttemptV35')===today)return;
-  localStorage.setItem('dailyAutoAttemptV35',today);
+  if(stored&&stored.date===today&&stored.version>=38)return;
+  if(localStorage.getItem('dailyAutoAttemptV38')===today)return;
+  localStorage.setItem('dailyAutoAttemptV38',today);
   setTimeout(()=>generateDailyPicks(true),900);
 }
 function renderOdds(analysed,meta){
@@ -9189,7 +10686,7 @@ function checkAlarms(manual=true){
   bpCheckGeneralAlarms(true);
   const out=document.getElementById('alarmsOut');if(!out)return;
   const all=(lastAnalysed||[]).flatMap(item=>item.marketPicks||[]);
-  if(!all.length){out.innerHTML='<div class="empty"><b>Primero lanza los 3 picks de hoy</b>Las alarmas ahora miran goles, ambos marcan, hándicap, córners y tarjetas. Nunca 1X2.<br><br><button class="primary" onclick="generateDailyPicks()">Buscar picks de hoy</button></div>';return;}
+  if(!all.length){out.innerHTML='<div class="empty"><b>Primero lanza los 3 picks de hoy</b>Las alarmas miran los mercados principales y todos los mercados OddsDirect modelables con StatsHub. Nunca 1X2.<br><br><button class="primary" onclick="generateDailyPicks()">Buscar picks de hoy</button></div>';return;}
   const minEdge=(parseFloat(document.getElementById('alarmEdge').value)||0)/100;
   const minProb=(parseFloat(document.getElementById('alarmProb').value)||0)/100;
   const hits=all.filter(x=>x.edge>=minEdge&&x.fair>=minProb).sort((a,b)=>b.score-a.score);
