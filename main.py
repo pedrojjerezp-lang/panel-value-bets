@@ -1,5 +1,5 @@
 
-import os, json, sqlite3, time, datetime, csv, io, re, unicodedata, difflib, html, base64, hashlib, hmac, secrets
+import os, json, sqlite3, time, datetime, csv, io, re, unicodedata, difflib, html, base64, hashlib, hmac, secrets, asyncio, math
 from urllib.parse import urlencode, urlparse, quote
 from zoneinfo import ZoneInfo
 from fastapi import FastAPI, Request, HTTPException
@@ -10,6 +10,10 @@ app = FastAPI(title="Panel Value Bets")
 APP_PASSWORD = os.getenv("APP_PASSWORD", "")
 DB_PATH = os.getenv("DB_PATH", "data.db")
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
+CRON_SECRET = os.getenv("CRON_SECRET", "")
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+ALERT_WEBHOOK_URL = os.getenv("ALERT_WEBHOOK_URL", "")
 STATSHUB_MCP_URL = os.getenv("STATSHUB_MCP_URL", "https://www.statshub.com/mcp").rstrip("/")
 STATSHUB_OAUTH_REDIRECT_URI = os.getenv("STATSHUB_OAUTH_REDIRECT_URI", "")
 STATSHUB_MCP_ACCESS_TOKEN = os.getenv("STATSHUB_MCP_ACCESS_TOKEN", "")
@@ -119,6 +123,22 @@ def db():
     conn.execute("CREATE TABLE IF NOT EXISTS cache (k TEXT PRIMARY KEY, payload TEXT, updated REAL)")
     conn.execute("CREATE TABLE IF NOT EXISTS usage (provider TEXT, period TEXT, count INTEGER, PRIMARY KEY(provider, period))")
     conn.execute("CREATE TABLE IF NOT EXISTS oauth_tokens (provider TEXT PRIMARY KEY, payload TEXT, updated REAL)")
+    conn.execute("CREATE TABLE IF NOT EXISTS scheduler_settings (id INTEGER PRIMARY KEY CHECK(id=1), payload TEXT, updated REAL)")
+    conn.execute("""CREATE TABLE IF NOT EXISTS scan_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, slot_key TEXT UNIQUE, trigger_name TEXT, status TEXT,
+        started_at TEXT, finished_at TEXT, group_name TEXT, leagues INTEGER DEFAULT 0,
+        events INTEGER DEFAULT 0, candidates INTEGER DEFAULT 0, checked INTEGER DEFAULT 0,
+        alerts_new INTEGER DEFAULT 0, alerts_seen INTEGER DEFAULT 0, errors INTEGER DEFAULT 0,
+        message TEXT, payload TEXT)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS alerts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, fingerprint TEXT, created_at TEXT, last_seen_at TEXT,
+        read_at TEXT, scan_id INTEGER, event_id TEXT, kickoff TEXT, league TEXT, league_key TEXT,
+        match_name TEXT, market TEXT, selection TEXT, book TEXT, book_key TEXT, price REAL,
+        min_price REAL, fair REAL, model_prob REAL, calibrated_prob REAL, edge REAL,
+        calibrated_edge REAL, status TEXT, reason TEXT, payload TEXT)""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_alerts_fingerprint ON alerts(fingerprint, created_at)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_alerts_unread ON alerts(read_at, id)")
+    conn.commit()
     return conn
 
 def period_for(provider):
@@ -166,12 +186,14 @@ def require_auth(request):
     if APP_PASSWORD and request.headers.get("x-app-password", "") != APP_PASSWORD:
         raise HTTPException(status_code=401, detail="Contraseña de la app incorrecta")
 
+_USAGE_LOCK = asyncio.Lock()
 async def fetch_json(provider, url, headers=None, params=None, cost=1):
     if not KEYS.get(provider):
         raise HTTPException(status_code=400, detail="Falta la clave de " + provider + " en variables de entorno")
-    if cost > 0 and usage_count(provider) + cost > CAPS[provider]:
-        raise HTTPException(status_code=429, detail="Tope local de cuota gratuita alcanzado para " + provider)
-    add_usage(provider, cost)
+    async with _USAGE_LOCK:
+        if cost > 0 and usage_count(provider) + cost > CAPS[provider]:
+            raise HTTPException(status_code=429, detail="Tope local de cuota gratuita alcanzado para " + provider)
+        add_usage(provider, cost)
     try:
         async with httpx.AsyncClient(timeout=25) as client:
             r = await client.get(url, headers=headers or {}, params=params or {})
@@ -181,14 +203,22 @@ async def fetch_json(provider, url, headers=None, params=None, cost=1):
         raise HTTPException(status_code=502, detail=provider + " respondió HTTP " + str(r.status_code) + ": " + r.text[:300])
     return r.json()
 
+_CACHE_LOCKS = {}
 async def cached_fetch(cache_key, ttl, force, provider, url, headers=None, params=None, cost=1):
     if not force:
         hit = cache_get(cache_key, ttl)
         if hit:
             return hit
-    data = await fetch_json(provider, url, headers, params, cost)
-    cache_set(cache_key, data)
-    return {"source": "api", "age_seconds": 0, "data": data}
+    # Evita pagar dos veces si coinciden picks del día y escaneo programado.
+    lock = _CACHE_LOCKS.setdefault(cache_key, asyncio.Lock())
+    async with lock:
+        if not force:
+            hit = cache_get(cache_key, ttl)
+            if hit:
+                return hit
+        data = await fetch_json(provider, url, headers, params, cost)
+        cache_set(cache_key, data)
+        return {"source": "api", "age_seconds": 0, "data": data}
 
 
 def api_errors(data):
@@ -216,7 +246,7 @@ def normalize_football_data(data, notice=""):
 
 @app.get("/health")
 def health():
-    return {"ok": True}
+    return {"ok": True, "version": 24, "scanRunning": bool(_SCAN_STATE.get("running"))}
 
 @app.get("/api/status")
 async def status(request: Request, test: int = 0):
@@ -363,7 +393,7 @@ async def odds(request: Request, league: str = "soccer_spain_la_liga", force: in
     require_auth(request)
     if league not in LEAGUES:
         raise HTTPException(status_code=400, detail="Liga no permitida")
-    return await cached_fetch("odds:v8:" + league, 900, force, "oddsApi",
+    return await cached_fetch("odds:v8:" + league, 2700, force, "oddsApi",
         "https://api.the-odds-api.com/v4/sports/" + league + "/odds",
         {}, {"apiKey": KEYS["oddsApi"], "regions": "eu", "markets": "h2h", "oddsFormat": "decimal"}, cost=1)
 
@@ -447,7 +477,7 @@ async def extra_odds(request: Request, league: str, force: int = 0):
     if not cfg:
         raise HTTPException(status_code=400, detail="Liga extra no permitida")
     cache_key = "footballodds:odds:v8"
-    res = None if force else cache_get(cache_key, 900)
+    res = None if force else cache_get(cache_key, 2700)
     if not res:
         data = await fetch_json("footballOdds", "https://footballoddsapi.com/v1/odds",
             {"X-Api-Key": KEYS["footballOdds"]}, {}, cost=1)
@@ -3294,6 +3324,1336 @@ async def pick_result(request: Request, league: str = "", home: str = "", away: 
     return {"source": "api", "data": best}
 
 
+
+# --- V24: alertas y escaneos programados en todas las ligas ---
+# El escaneo corre en el servidor (no en el navegador): revisa cuotas 1X2 solo
+# como referencia, comprueba mercados sin 1X2 en los partidos candidatos y
+# guarda alertas nuevas sin repetir la misma salvo mejora clara de cuota.
+SCAN_GROUPS_SERVER = {'principales': ['soccer_spain_la_liga', 'soccer_spain_segunda_division', 'soccer_epl', 'soccer_italy_serie_a', 'soccer_germany_bundesliga', 'soccer_france_ligue_one', 'soccer_netherlands_eredivisie', 'soccer_portugal_primeira_liga', 'soccer_uefa_champs_league', 'soccer_uefa_europa_league', 'soccer_uefa_europa_conference_league', 'soccer_efl_champ'], 'europa': ['soccer_spain_la_liga', 'soccer_spain_segunda_division', 'soccer_spain_copa_del_rey', 'soccer_epl', 'soccer_efl_champ', 'soccer_england_league1', 'soccer_england_league2', 'soccer_fa_cup', 'soccer_england_efl_cup', 'soccer_england_efl_trophy', 'soccer_italy_serie_a', 'soccer_italy_serie_b', 'soccer_italy_coppa_italia', 'soccer_germany_bundesliga', 'soccer_germany_bundesliga2', 'soccer_germany_dfb_pokal', 'soccer_germany_liga3', 'soccer_germany_bundesliga_women', 'soccer_france_ligue_one', 'soccer_france_ligue_two', 'soccer_france_coupe_de_france', 'soccer_netherlands_eredivisie', 'soccer_portugal_primeira_liga', 'soccer_belgium_first_div', 'soccer_spl', 'soccer_austria_bundesliga', 'soccer_switzerland_superleague', 'soccer_turkey_super_league', 'soccer_greece_super_league', 'soccer_poland_ekstraklasa', 'soccer_denmark_superliga', 'soccer_norway_eliteserien', 'soccer_sweden_allsvenskan', 'soccer_sweden_superettan', 'soccer_finland_veikkausliiga', 'soccer_league_of_ireland', 'soccer_russia_premier_league', 'soccer_uefa_champs_league', 'soccer_uefa_europa_league', 'soccer_uefa_europa_conference_league', 'soccer_uefa_nations_league', 'soccer_uefa_champs_league_qualification', 'soccer_uefa_champs_league_women', 'soccer_uefa_european_championship', 'soccer_uefa_euro_qualification', 'soccer_fifa_world_cup_qualifiers_europe'], 'todo': ['soccer_spain_la_liga', 'soccer_spain_segunda_division', 'soccer_spain_copa_del_rey', 'soccer_epl', 'soccer_efl_champ', 'soccer_england_league1', 'soccer_england_league2', 'soccer_fa_cup', 'soccer_england_efl_cup', 'soccer_england_efl_trophy', 'soccer_italy_serie_a', 'soccer_italy_serie_b', 'soccer_italy_coppa_italia', 'soccer_germany_bundesliga', 'soccer_germany_bundesliga2', 'soccer_germany_dfb_pokal', 'soccer_germany_liga3', 'soccer_germany_bundesliga_women', 'soccer_france_ligue_one', 'soccer_france_ligue_two', 'soccer_france_coupe_de_france', 'soccer_netherlands_eredivisie', 'soccer_portugal_primeira_liga', 'soccer_belgium_first_div', 'soccer_spl', 'soccer_austria_bundesliga', 'soccer_switzerland_superleague', 'soccer_turkey_super_league', 'soccer_greece_super_league', 'soccer_poland_ekstraklasa', 'soccer_denmark_superliga', 'soccer_norway_eliteserien', 'soccer_sweden_allsvenskan', 'soccer_sweden_superettan', 'soccer_finland_veikkausliiga', 'soccer_league_of_ireland', 'soccer_russia_premier_league', 'soccer_uefa_champs_league', 'soccer_uefa_europa_league', 'soccer_uefa_europa_conference_league', 'soccer_uefa_nations_league', 'soccer_uefa_champs_league_qualification', 'soccer_uefa_champs_league_women', 'soccer_uefa_european_championship', 'soccer_uefa_euro_qualification', 'soccer_fifa_world_cup_qualifiers_europe', 'soccer_usa_mls', 'soccer_mexico_ligamx', 'soccer_brazil_campeonato', 'soccer_brazil_serie_b', 'soccer_argentina_primera_division', 'soccer_chile_campeonato', 'soccer_conmebol_copa_libertadores', 'soccer_conmebol_copa_sudamericana', 'soccer_japan_j_league', 'soccer_korea_kleague1', 'soccer_australia_aleague', 'soccer_saudi_arabia_pro_league', 'soccer_china_superleague', 'soccer_africa_cup_of_nations', 'soccer_fifa_world_cup', 'soccer_fifa_world_cup_qualifiers_south_america', 'soccer_fifa_world_cup_womens', 'soccer_fifa_club_world_cup', 'soccer_concacaf_gold_cup', 'soccer_concacaf_leagues_cup', 'soccer_conmebol_copa_america']}
+SPAIN_BOOKS_SERVER = {"sport888", "betsson", "williamhill", "winamax_es", "betclic_es"}
+LEAGUE_PRIORITY_SERVER = {
+    "soccer_spain_la_liga": 12, "soccer_epl": 11, "soccer_italy_serie_a": 10,
+    "soccer_germany_bundesliga": 10, "soccer_france_ligue_one": 9,
+    "soccer_uefa_champs_league": 12, "soccer_uefa_europa_league": 9,
+    "soccer_spain_segunda_division": 9, "soccer_netherlands_eredivisie": 8,
+    "soccer_portugal_primeira_liga": 8, "soccer_efl_champ": 7,
+}
+PRINCIPALES_SERVER = set(SCAN_GROUPS_SERVER["principales"])
+EXTRA_SCAN_GROUPS = {"europa": list(EXTRA_LEAGUES), "todo": list(EXTRA_LEAGUES)}
+_SCAN_LOCK = asyncio.Lock()
+_SCAN_TASK = None
+_SCHEDULER_TASK = None
+_SCAN_STATE = {"running": False, "trigger": None, "message": "Sin escaneo en curso",
+               "startedAt": None, "finishedAt": None, "progress": None}
+
+
+class _InternalRequest:
+    def __init__(self):
+        self.headers = {"x-app-password": APP_PASSWORD}
+
+
+def _madrid_now():
+    return datetime.datetime.now(ZoneInfo("Europe/Madrid"))
+
+
+def _iso_now():
+    return _madrid_now().isoformat(timespec="seconds")
+
+
+def _parse_dt(value):
+    try:
+        dt = datetime.datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt
+    except Exception:
+        return None
+
+
+def _num(value):
+    try:
+        if value is None or value == "":
+            return None
+        out = float(value)
+        return out if math.isfinite(out) else None
+    except Exception:
+        return None
+
+
+def _clamp(value, low, high):
+    return max(low, min(high, value))
+
+
+def _ceil_cent(value):
+    return math.ceil((value - 1e-9) * 100) / 100.0
+
+
+def _book_group(key):
+    key = str(key or "")
+    if key.startswith("unibet"):
+        return "unibet"
+    if key.startswith("winamax"):
+        return "winamax"
+    if key.startswith("sport888"):
+        return "sport888"
+    if key.startswith("betclic"):
+        return "betclic"
+    return key
+
+
+def _offer_sort_key(offer):
+    priority = 0 if offer.get("key") in SPAIN_BOOKS_SERVER else 1 if offer.get("key") == "betfair_ex_eu" else 2
+    return (-float(offer.get("effective") or 0), priority)
+
+
+def _poisson_pmf(lam, max_n=12):
+    lam = max(0.01, float(lam or 0.01))
+    out = [math.exp(-lam)]
+    for i in range(1, max_n + 1):
+        out.append(out[-1] * lam / i)
+    return out
+
+
+def _poisson_over(lam, line):
+    pmf = _poisson_pmf(lam, 30)
+    under = sum(pmf[: int(math.floor(line)) + 1])
+    return _clamp(1 - under, 0, 1)
+
+
+def _nb_over(lam, line, r):
+    if not lam or lam <= 0 or not r or r <= 0:
+        return _poisson_over(lam, line)
+    p = r / (r + lam)
+    pmf = p ** r
+    under = pmf
+    for k in range(1, int(math.floor(line)) + 1):
+        pmf *= ((k - 1 + r) / k) * (lam / (r + lam))
+        under += pmf
+    return _clamp(1 - under, 0, 1)
+
+
+def _normal_cdf(z):
+    t = 1 / (1 + 0.2316419 * abs(z))
+    d = 0.3989423 * math.exp(-z * z / 2)
+    prob = d * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))))
+    return 1 - prob if z > 0 else prob
+
+
+def _league_goal_prior(key):
+    key = key or ""
+    if "bundesliga" in key and "women" not in key:
+        return 3.05
+    if "netherlands" in key or "usa_mls" in key:
+        return 3.0
+    if key == "soccer_epl":
+        return 2.85
+    if "segunda" in key or "greece" in key:
+        return 2.35
+    if "serie_b" in key or "ligue_two" in key:
+        return 2.45
+    if "portugal" in key:
+        return 2.55
+    return 2.65
+
+
+def _fit_lambdas(p_home, p_draw, p_away, prior):
+    best = None
+
+    def search(h_min, h_max, a_min, a_max, step):
+        nonlocal best
+        lh = h_min
+        while lh <= h_max + 1e-9:
+            ph = _poisson_pmf(lh, 12)
+            la = a_min
+            while la <= a_max + 1e-9:
+                pa = _poisson_pmf(la, 12)
+                cum, cum_a, home, draw = [], 0.0, 0.0, 0.0
+                for i in range(13):
+                    cum_a += pa[i]
+                    cum.append(cum_a)
+                for h in range(13):
+                    draw += ph[h] * pa[h]
+                    if h > 0:
+                        home += ph[h] * cum[h - 1]
+                away = max(0.0, 1 - home - draw)
+                err = (home - p_home) ** 2 + (draw - p_draw) ** 2 + (away - p_away) ** 2 + 0.003 * ((lh + la) - prior) ** 2
+                if best is None or err < best["err"]:
+                    best = {"lh": lh, "la": la, "err": err, "home": home, "draw": draw, "away": away}
+                la += step
+            lh += step
+
+    search(0.15, 3.6, 0.15, 3.6, 0.1)
+    search(max(0.05, best["lh"] - 0.09), best["lh"] + 0.09,
+           max(0.05, best["la"] - 0.09), best["la"] + 0.09, 0.02)
+    return best
+
+
+def _model_metrics_server(ev, fair_by_name, league_key):
+    p_home = fair_by_name.get(ev.get("home_team"))
+    p_draw = fair_by_name.get("Draw")
+    p_away = fair_by_name.get(ev.get("away_team"))
+    if p_home is None or p_draw is None or p_away is None:
+        return None
+    prior = _league_goal_prior(league_key)
+    fit = _fit_lambdas(p_home, p_draw, p_away, prior)
+    lh, la = fit["lh"], fit["la"]
+    total, diff = lh + la, lh - la
+    corners = _clamp(10.0 + 0.45 * (total - prior) + 0.35 * abs(diff), 8.2, 12.8)
+    cards = _clamp(4.25 + 0.30 * abs(diff) - 0.10 * (total - prior), 3.4, 5.8)
+    return {"home": p_home, "draw": p_draw, "away": p_away, "lh": lh, "la": la,
+            "total": total, "cornersLambda": corners, "cardsLambda": cards,
+            "over25": _poisson_over(total, 2.5),
+            "btts": (1 - math.exp(-lh)) * (1 - math.exp(-la)),
+            "corners95": _poisson_over(corners, 9.5),
+            "cards45": _poisson_over(cards, 4.5)}
+
+
+def _scheduler_defaults():
+    return {"version": 24, "enabled": True, "times": ["09:30", "16:30"], "group": "todo",
+            "deepLimit": 10, "minProb": 65, "minEdge": 3, "maxAlerts": 10,
+            "onlySpain": True, "quotaGuard": 90, "catchUpHours": 3}
+
+
+def _sanitize_scheduler_settings(raw):
+    out = _scheduler_defaults()
+    if isinstance(raw, dict):
+        out.update({k: v for k, v in raw.items() if k in out})
+    out["enabled"] = bool(out.get("enabled"))
+    times = []
+    raw_times = out.get("times") or []
+    if isinstance(raw_times, str):
+        raw_times = re.split(r"[\s,;]+", raw_times)
+    for value in raw_times:
+        m = re.match(r"^([01]?\d|2[0-3]):([0-5]\d)$", str(value).strip())
+        if m:
+            item = "%02d:%02d" % (int(m.group(1)), int(m.group(2)))
+            if item not in times:
+                times.append(item)
+    out["times"] = sorted(times)[:6] or ["09:30", "16:30"]
+    if out.get("group") not in SCAN_GROUPS_SERVER:
+        out["group"] = "todo"
+    out["deepLimit"] = int(_clamp(_num(out.get("deepLimit")) or 10, 1, 12))
+    out["minProb"] = _clamp(_num(out.get("minProb")) or 65, 50, 90)
+    out["minEdge"] = _clamp(_num(out.get("minEdge")) if _num(out.get("minEdge")) is not None else 3, 0, 15)
+    out["maxAlerts"] = int(_clamp(_num(out.get("maxAlerts")) or 10, 1, 25))
+    out["onlySpain"] = bool(out.get("onlySpain"))
+    out["quotaGuard"] = _clamp(_num(out.get("quotaGuard")) or 90, 50, 100)
+    out["catchUpHours"] = _clamp(_num(out.get("catchUpHours")) or 3, 0.25, 12)
+    out["version"] = int(_clamp(_num(out.get("version")) or 24, 1, 99))
+    return out
+
+
+def _scheduler_settings():
+    try:
+        conn = db()
+        row = conn.execute("SELECT payload FROM scheduler_settings WHERE id=1").fetchone()
+        conn.close()
+        if row:
+            raw = json.loads(row[0])
+            settings = _sanitize_scheduler_settings(raw)
+            # Migración V24: aunque en V23 quedara Principales guardado,
+            # ahora el escaneo programado revisa todas las ligas.
+            if not isinstance(raw, dict) or (_num(raw.get("version")) or 0) < 24:
+                settings["group"] = "todo"
+                settings["deepLimit"] = max(10, int(settings.get("deepLimit") or 10))
+                settings["version"] = 24
+                try:
+                    _save_scheduler_settings(settings)
+                except Exception:
+                    pass
+            return settings
+    except Exception:
+        pass
+    return _scheduler_defaults()
+
+
+def _save_scheduler_settings(settings):
+    settings = _sanitize_scheduler_settings(settings)
+    conn = db()
+    conn.execute("INSERT INTO scheduler_settings(id, payload, updated) VALUES(1,?,?) "
+                 "ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, updated=excluded.updated",
+                 (json.dumps(settings), time.time()))
+    conn.commit(); conn.close()
+    return settings
+
+
+def _slot_datetime(day, hhmm):
+    hour, minute = [int(x) for x in hhmm.split(":")]
+    return datetime.datetime.combine(day, datetime.time(hour, minute), tzinfo=ZoneInfo("Europe/Madrid"))
+
+
+def _next_scheduled_run(settings, now=None):
+    if not settings.get("enabled"):
+        return None
+    now = now or _madrid_now()
+    for offset in (0, 1):
+        day = now.date() + datetime.timedelta(days=offset)
+        for hhmm in settings.get("times") or []:
+            slot = _slot_datetime(day, hhmm)
+            if slot > now:
+                return slot.isoformat(timespec="minutes")
+    return None
+
+
+def _scan_run_dict(row):
+    if not row:
+        return None
+    keys = ["id", "slotKey", "trigger", "status", "startedAt", "finishedAt", "group",
+            "leagues", "events", "candidates", "checked", "alertsNew", "alertsSeen",
+            "errors", "message"]
+    out = dict(zip(keys, row[:len(keys)]))
+    try:
+        out["detail"] = json.loads(row[len(keys)]) if len(row) > len(keys) and row[len(keys)] else {}
+    except Exception:
+        out["detail"] = {}
+    return out
+
+
+def _recent_scan_runs(limit=8):
+    conn = db()
+    rows = conn.execute(
+        "SELECT id, slot_key, trigger_name, status, started_at, finished_at, group_name, leagues, events, "
+        "candidates, checked, alerts_new, alerts_seen, errors, message, payload FROM scan_runs ORDER BY id DESC LIMIT ?",
+        (int(limit),)).fetchall()
+    conn.close()
+    return [_scan_run_dict(r) for r in rows]
+
+
+def _unread_alert_count():
+    conn = db()
+    row = conn.execute("SELECT COUNT(*) FROM alerts WHERE read_at IS NULL").fetchone()
+    conn.close()
+    return int(row[0] if row else 0)
+
+
+def _recent_alerts(limit=50):
+    conn = db()
+    rows = conn.execute(
+        "SELECT id, created_at, last_seen_at, read_at, payload FROM alerts ORDER BY id DESC LIMIT ?",
+        (int(limit),)).fetchall()
+    conn.close()
+    out = []
+    for alert_id, created_at, last_seen_at, read_at, payload in rows:
+        try:
+            item = json.loads(payload or "{}")
+        except Exception:
+            item = {}
+        item.update({"alertId": alert_id, "createdAt": created_at,
+                     "lastSeenAt": last_seen_at, "readAt": read_at, "unread": read_at is None})
+        out.append(item)
+    return out
+
+
+def _estimated_scan_credits(settings):
+    keys = SCAN_GROUPS_SERVER.get(settings.get("group") or "todo") or []
+    base = len(keys)
+    try:
+        sports = cache_get("odds-sports:v8", 6 * 3600)
+        active = {x.get("key") for x in ((sports or {}).get("data") or [])
+                  if x and x.get("active") is not False}
+        if active:
+            base = len([k for k in keys if k in active])
+    except Exception:
+        pass
+    return base + int(settings.get("deepLimit") or 10) * 5
+
+
+def _scheduler_public_state():
+    settings = _scheduler_settings()
+    runs = _recent_scan_runs(8)
+    estimate = _estimated_scan_credits(settings)
+    return {
+        "version": 24,
+        "settings": settings,
+        "nextRun": _next_scheduled_run(settings),
+        "running": bool(_SCAN_STATE.get("running")),
+        "scanState": dict(_SCAN_STATE),
+        "lastRun": runs[0] if runs else None,
+        "runs": runs,
+        "alerts": _recent_alerts(50),
+        "unread": _unread_alert_count(),
+        "telegramConfigured": bool(TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID),
+        "webhookConfigured": bool(ALERT_WEBHOOK_URL),
+        "cronConfigured": bool(CRON_SECRET),
+        "oddsUsage": usage_count("oddsApi"),
+        "oddsCap": CAPS["oddsApi"],
+        "estimatedCreditsNoCache": estimate,
+    }
+
+
+def _analyse_h2h_event(ev, league_key):
+    offers, books = {}, []
+    for book in ev.get("bookmakers") or []:
+        market = next((m for m in (book.get("markets") or []) if m.get("key") == "h2h"), None)
+        if not market or len(market.get("outcomes") or []) < 2:
+            continue
+        prices = {}
+        updated = _parse_dt(book.get("last_update"))
+        updated_ms = int(updated.timestamp() * 1000) if updated else None
+        for outcome in market.get("outcomes") or []:
+            name, price = outcome.get("name"), _num(outcome.get("price"))
+            if not name or not price or price <= 1:
+                continue
+            prices[name] = price
+            exchange = book.get("key") in ("betfair_ex_eu", "matchbook")
+            offers.setdefault(name, []).append({
+                "price": price, "effective": 1 + (price - 1) * 0.98 if exchange else price,
+                "book": book.get("title"), "key": book.get("key"),
+                "group": _book_group(book.get("key")), "exchange": exchange,
+                "updated": updated_ms,
+            })
+        if prices:
+            books.append({"key": book.get("key"), "title": book.get("title"), "prices": prices,
+                          "over": sum(1 / p for p in prices.values()), "updated": updated_ms})
+    if not books:
+        return None
+    for lst in offers.values():
+        lst.sort(key=_offer_sort_key)
+    ref = None
+    for wanted in ("pinnacle", "sbobet", "betfair_ex_eu", "matchbook"):
+        ref = next((b for b in books if b.get("key") == wanted), None)
+        if ref:
+            break
+    if not ref:
+        ref = sorted(books, key=lambda b: b.get("over") or 99)[0]
+    fair_by_name, lines = {}, []
+    for name, lst in offers.items():
+        ref_price = (ref.get("prices") or {}).get(name)
+        fair = (1 / ref_price) / ref["over"] if ref_price and ref.get("over") else None
+        if fair is not None:
+            fair_by_name[name] = fair
+        best_spain = next((o for o in lst if o.get("key") in SPAIN_BOOKS_SERVER), None)
+        second_spain = next((o for o in lst if best_spain and o.get("key") in SPAIN_BOOKS_SERVER
+                             and o.get("group") != best_spain.get("group")), None)
+        betfair = next((o for o in lst if o.get("key") == "betfair_ex_eu"), None)
+        edge = lambda o: fair * o["effective"] - 1 if fair is not None and o else None
+        lines.append({"name": name, "fair": fair, "best": lst[0] if lst else None,
+                      "bestSpain": best_spain, "secondSpain": second_spain, "betfair": betfair,
+                      "spainEdge": edge(best_spain), "secondSpainEdge": edge(second_spain),
+                      "betfairEdge": edge(betfair), "edge": edge(lst[0] if lst else None)})
+    model = _model_metrics_server(ev, fair_by_name, league_key)
+    return {"ev": ev, "leagueKey": league_key, "league": (EXTRA_LEAGUES.get(league_key) or {}).get("label") or LEAGUES.get(league_key, league_key),
+            "ref": ref, "lines": lines, "fairByName": fair_by_name, "model": model}
+
+
+def _candidate_score(item, now):
+    ev = item.get("ev") or {}
+    kickoff = _parse_dt(ev.get("commence_time"))
+    if not ev.get("id") or not kickoff:
+        return None
+    now_utc = now.astimezone(datetime.timezone.utc)
+    if kickoff < now_utc - datetime.timedelta(minutes=10) or kickoff > now_utc + datetime.timedelta(hours=36):
+        return None
+    hours = (kickoff - now_utc).total_seconds() / 3600
+    score = (35 if kickoff.astimezone(ZoneInfo("Europe/Madrid")).date() == now.date() else 0)
+    score += LEAGUE_PRIORITY_SERVER.get(item.get("leagueKey"), 0) + max(0, 12 - hours / 3)
+    model = item.get("model") or {}
+    for key in ("over25", "btts", "corners95", "cards45"):
+        p = _num(model.get(key))
+        if p is None:
+            continue
+        best_side = max(p, 1 - p)
+        score += max(0, best_side - 0.58) * 90 + (4 if best_side >= 0.65 else 0)
+    favourite = max([x.get("fair") or 0 for x in item.get("lines") or []] or [0])
+    if favourite >= 0.65:
+        score += 10
+    elif favourite >= 0.60:
+        score += 5
+    disagreement = max([max(x.get("spainEdge") if x.get("spainEdge") is not None else -9,
+                            x.get("betfairEdge") if x.get("betfairEdge") is not None else -9)
+                        for x in item.get("lines") or []] or [-9])
+    if disagreement > -9:
+        score += min(max(disagreement, 0), 0.08) * 120
+    if any(x.get("bestSpain") for x in item.get("lines") or []):
+        score += 8
+    elif any(x.get("betfair") for x in item.get("lines") or []):
+        score += 4
+    return score
+
+
+def _select_scan_candidates(items, limit, now):
+    scored = []
+    for item in items:
+        score = _candidate_score(item, now)
+        if score is not None:
+            scored.append((score, item))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    chosen, per_league = [], {}
+    for score, item in scored:
+        if len(chosen) >= limit:
+            break
+        league = item.get("leagueKey")
+        if per_league.get(league, 0) >= 2:
+            continue
+        item["candidateScore"] = score
+        chosen.append(item)
+        per_league[league] = per_league.get(league, 0) + 1
+    for score, item in scored:
+        if len(chosen) >= limit:
+            break
+        if item not in chosen:
+            item["candidateScore"] = score
+            chosen.append(item)
+    # Reserva huecos para ligas fuera de Principales: ahí puede estar el value.
+    outside_available = len([1 for _, item in scored
+                             if item.get("leagueKey") not in PRINCIPALES_SERVER])
+    desired_outside = min((limit * 2 + 4) // 5, outside_available)
+    while sum(1 for item in chosen if item.get("leagueKey") not in PRINCIPALES_SERVER) < desired_outside:
+        outside = [(score, item) for score, item in scored
+                   if item not in chosen and item.get("leagueKey") not in PRINCIPALES_SERVER]
+        main_chosen = [item for item in chosen if item.get("leagueKey") in PRINCIPALES_SERVER]
+        if not outside or not main_chosen:
+            break
+        best_score, best_item = outside[0]
+        worst_item = min(main_chosen, key=lambda x: x.get("candidateScore") or 0)
+        if best_score < (worst_item.get("candidateScore") or 0) - 18:
+            break
+        best_item["candidateScore"] = best_score
+        chosen[chosen.index(worst_item)] = best_item
+    chosen.sort(key=lambda x: x.get("candidateScore") or 0, reverse=True)
+    return chosen
+
+
+def _geo_blend(parts):
+    valid = [(float(v), float(w)) for v, w in parts if _num(v) is not None and float(v) > 0 and w > 0]
+    if not valid:
+        return None
+    total = sum(w for _, w in valid)
+    return math.exp(sum(math.log(v) * w for v, w in valid) / total)
+
+
+def _arith_blend(parts):
+    valid = [(float(v), float(w)) for v, w in parts if _num(v) is not None and w > 0]
+    if not valid:
+        return None
+    return sum(v * w for v, w in valid) / sum(w for _, w in valid)
+
+
+def _score_matrix(lh, la):
+    ph, pa, rho = _poisson_pmf(lh, 10), _poisson_pmf(la, 10), -0.08
+    matrix, total = [], 0.0
+    for h in range(11):
+        row = []
+        for a in range(11):
+            tau = 1.0
+            if h == 0 and a == 0:
+                tau = 1 - lh * la * rho
+            elif h == 0 and a == 1:
+                tau = 1 + lh * rho
+            elif h == 1 and a == 0:
+                tau = 1 + la * rho
+            elif h == 1 and a == 1:
+                tau = 1 - rho
+            prob = max(0.0, ph[h] * pa[a] * tau)
+            row.append(prob)
+            total += prob
+        matrix.append(row)
+    if total > 0:
+        matrix = [[p / total for p in row] for row in matrix]
+    return matrix
+
+
+def _build_server_strong_model(item, stats, context):
+    base = item.get("model")
+    if not base:
+        return None
+    stats = stats if isinstance(stats, dict) and stats.get("supported") else {}
+    home, away = stats.get("home") or {}, stats.get("away") or {}
+    combined = stats.get("combined") or {}
+    ctx = context if isinstance(context, dict) else {}
+    form_home = ((_num(home.get("gf_weighted", home.get("gf"))) + _num(away.get("ga_weighted", away.get("ga")))) / 2
+                 if _num(home.get("gf_weighted", home.get("gf"))) is not None and _num(away.get("ga_weighted", away.get("ga"))) is not None else None)
+    form_away = ((_num(away.get("gf_weighted", away.get("gf"))) + _num(home.get("ga_weighted", home.get("ga")))) / 2
+                 if _num(away.get("gf_weighted", away.get("gf"))) is not None and _num(home.get("ga_weighted", home.get("ga"))) is not None else None)
+    xg_home = ((_num(home.get("xg_for")) + _num(away.get("xg_against"))) / 2
+               if _num(home.get("xg_for")) is not None and _num(away.get("xg_against")) is not None else None)
+    xg_away = ((_num(away.get("xg_for")) + _num(home.get("xg_against"))) / 2
+               if _num(away.get("xg_for")) is not None and _num(home.get("xg_against")) is not None else None)
+    xg_source = home.get("xg_source") or away.get("xg_source")
+    xg_weight = 0.30 if xg_source == "Understat" else 0.20 if xg_source else 0
+    lh = _geo_blend([(base["lh"], 0.42), (form_home, 0.30), (xg_home, xg_weight)]) or base["lh"]
+    la = _geo_blend([(base["la"], 0.42), (form_away, 0.30), (xg_away, xg_weight)]) or base["la"]
+    lineups = ctx.get("lineups") or {}
+    lineup_factor = 1 if lineups.get("confirmed") else 0.45 if lineups.get("predicted") else 0
+    if lineup_factor:
+        hs = _num((lineups.get("home") or {}).get("attackScore"))
+        as_ = _num((lineups.get("away") or {}).get("attackScore"))
+        if hs is not None:
+            lh *= 1 + (hs - 0.5) * 0.06 * lineup_factor
+        if as_ is not None:
+            la *= 1 + (as_ - 0.5) * 0.06 * lineup_factor
+    injuries = ctx.get("injuries") or {}
+    inj_home = _clamp((_num(injuries.get("home")) or 0) + 0.5 * (_num(injuries.get("homeDoubtful")) or 0), 0, 8)
+    inj_away = _clamp((_num(injuries.get("away")) or 0) + 0.5 * (_num(injuries.get("awayDoubtful")) or 0), 0, 8)
+    lh *= 1 - min(0.06, inj_home * 0.015) + min(0.04, inj_away * 0.010)
+    la *= 1 - min(0.06, inj_away * 0.015) + min(0.04, inj_home * 0.010)
+    lh, la = _clamp(lh, 0.15, 3.8), _clamp(la, 0.15, 3.8)
+    matrix = _score_matrix(lh, la)
+    matrix_btts = sum(matrix[h][a] for h in range(1, 11) for a in range(1, 11))
+    btts_shift = _clamp((_num(combined.get("btts")) - matrix_btts) * 0.35, -0.04, 0.04) if _num(combined.get("btts")) is not None else 0
+    team_corners = None
+    if all(_num(x) is not None for x in (home.get("corners_for"), away.get("corners_against"),
+                                         away.get("corners_for"), home.get("corners_against"))):
+        team_corners = (home["corners_for"] + away["corners_against"] + away["corners_for"] + home["corners_against"]) / 2
+    corners_lambda = _arith_blend([(base["cornersLambda"], 0.35), (team_corners, 0.65)]) or base["cornersLambda"]
+    if lineup_factor:
+        attack_values = [_num((lineups.get("home") or {}).get("attackScore")),
+                         _num((lineups.get("away") or {}).get("attackScore"))]
+        attack_values = [x for x in attack_values if x is not None]
+        if attack_values:
+            corners_lambda *= 1 + ((sum(attack_values) / len(attack_values)) - 0.5) * 0.05 * lineup_factor
+    corners_lambda = _clamp(corners_lambda, 6.5, 15.5)
+    team_cards = (home["cards_for"] + away["cards_for"]
+                  if _num(home.get("cards_for")) is not None and _num(away.get("cards_for")) is not None
+                  else _num(combined.get("cards")))
+    fouls = (home["fouls_for"] + away["fouls_for"]
+             if _num(home.get("fouls_for")) is not None and _num(away.get("fouls_for")) is not None else None)
+    referee_profile = ctx.get("refereeProfile") or {}
+    cards_lambda = _clamp(_arith_blend([
+        (base["cardsLambda"], 0.25), (team_cards, 0.35),
+        (fouls * 0.185 if fouls is not None else None, 0.15),
+        (_num(referee_profile.get("cards")), 0.25)]) or base["cardsLambda"], 2.2, 8.5)
+    red_lambda = _clamp(_num(referee_profile.get("reds")) if _num(referee_profile.get("reds")) is not None else 0.14, 0.03, 0.45)
+    quality = 0.35
+    if stats and (home.get("n") or away.get("n")):
+        quality += 0.20
+    quality += 0.18 if xg_source == "Understat" else 0.10 if xg_source else 0
+    sh_source = str(((home.get("statshub") or {}).get("source") or (away.get("statshub") or {}).get("source") or ""))
+    if home.get("statshub") or away.get("statshub"):
+        quality += 0.10 if "MCP" in sh_source else 0.06
+    if (_num(referee_profile.get("n")) or 0) >= 5:
+        quality += 0.12
+    quality += 0.10 if lineups.get("confirmed") else 0.05 if lineups.get("predicted") else 0
+    if inj_home or inj_away:
+        quality += 0.05
+    notes = []
+    if xg_home is not None and xg_away is not None:
+        notes.append("xG %s %.2f - %.2f" % (xg_source or "", xg_home, xg_away))
+    if form_home is not None and form_away is not None:
+        notes.append("forma %.2f - %.2f" % (form_home, form_away))
+    if ctx.get("referee"):
+        notes.append("árbitro " + str(ctx["referee"]))
+    if lineups.get("confirmed"):
+        notes.append("alineaciones confirmadas " + str(lineups.get("source") or ""))
+    elif lineups.get("predicted"):
+        notes.append("alineación prevista " + str(lineups.get("source") or ""))
+    if inj_home or inj_away:
+        notes.append("bajas %s - %s" % (inj_home, inj_away))
+    sources = list(stats.get("sources") or []) + list(ctx.get("sources") or [])
+    if sources:
+        notes.append("fuentes " + ", ".join(dict.fromkeys(str(x) for x in sources)))
+    return {"lh": lh, "la": la, "total": lh + la, "matrix": matrix, "bttsShift": btts_shift,
+            "cornersLambda": corners_lambda, "cardsLambda": cards_lambda,
+            "yellowLambda": max(1.8, cards_lambda - red_lambda), "redLambda": red_lambda,
+            "quality": _clamp(quality, 0.25, 1), "notes": notes,
+            "xgHome": xg_home, "xgAway": xg_away, "xgSource": xg_source,
+            "formHome": form_home, "formAway": form_away, "referee": ctx.get("referee")}
+
+
+def _server_model_prob(model, market_key, point, side):
+    if not model:
+        return None
+    if market_key == "alternate_totals_corners":
+        p = _nb_over(model["cornersLambda"], point, 28)
+        return p if side == "A" else 1 - p
+    if market_key == "alternate_totals_cards":
+        if point > 10:
+            mean = 10 * model["yellowLambda"] + 25 * model["redLambda"]
+            sd = math.sqrt(100 * model["yellowLambda"] + 625 * model["redLambda"] + 20)
+            p = 1 - _normal_cdf((point + 0.5 - mean) / sd)
+        else:
+            p = _nb_over(model["cardsLambda"], point, 10)
+        return p if side == "A" else 1 - p
+    matrix = model.get("matrix") or _score_matrix(model["lh"], model["la"])
+    prob = push = loss = 0.0
+    for h in range(11):
+        for a in range(11):
+            p = matrix[h][a]
+            if market_key == "totals":
+                if h + a > point:
+                    prob += p
+                else:
+                    loss += p
+            elif market_key == "btts":
+                if h > 0 and a > 0:
+                    prob += p
+                else:
+                    loss += p
+            elif market_key == "spreads":
+                diff = (h - a if side == "A" else a - h) + point
+                if diff > 0:
+                    prob += p
+                elif diff == 0:
+                    push += p
+                else:
+                    loss += p
+    if market_key == "btts":
+        prob = _clamp(prob + (model.get("bttsShift") or 0), 0.01, 0.99)
+    if market_key == "spreads":
+        return prob / (prob + loss) if prob + loss > 0 else None
+    return prob if side == "A" else 1 - prob
+
+
+def _calibrate_prob_server(fair, own, market, quality):
+    if fair is None:
+        return own
+    if own is None:
+        return fair
+    base_weight = {"Tarjetas": 0.40, "Córners": 0.38, "Goles": 0.34, "Hándicap": 0.32}.get(market, 0.30)
+    weight = base_weight * _clamp(0.55 + 0.45 * (quality or 0.5), 0.55, 1)
+    logit = lambda p: math.log(_clamp(p, 0.001, 0.999) / (1 - _clamp(p, 0.001, 0.999)))
+    calibrated = 1 / (1 + math.exp(-((1 - weight) * logit(fair) + weight * logit(own))))
+    calibrated = 0.5 + (calibrated - 0.5) * 0.97
+    max_diff = 0.11 if market in ("Tarjetas", "Córners") else 0.09
+    return _clamp(calibrated, max(0.01, fair - max_diff), min(0.99, fair + max_diff))
+
+
+def _fmt_point_server(point):
+    text = ("%.2f" % float(point)).rstrip("0").rstrip(".")
+    return ("+" + text) if float(point) > 0 else text
+
+
+def _analyse_event_markets_server(ev, item):
+    if not ev or not ev.get("bookmakers"):
+        return []
+    pairs, offers = {}, {}
+    priority = lambda k: 0 if k == "pinnacle" else 1 if k == "sbobet" else 2 if k == "betfair_ex_eu" else 3 if k == "matchbook" else 4
+
+    def add_offer(sel_key, price, book, updated_ms):
+        if not price or price <= 1:
+            return
+        exchange = book.get("key") in ("betfair_ex_eu", "matchbook")
+        offers.setdefault(sel_key, []).append({
+            "price": price, "effective": 1 + (price - 1) * 0.98 if exchange else price,
+            "book": book.get("title"), "key": book.get("key"), "group": _book_group(book.get("key")),
+            "exchange": exchange, "updated": updated_ms})
+
+    def add_pair(key, market, market_key, point, label_a, label_b, price_a, price_b, book, updated_ms, confidence):
+        if not price_a or not price_b or price_a <= 1 or price_b <= 1:
+            return
+        over = 1 / price_a + 1 / price_b
+        cand = {"key": key, "market": market, "marketKey": market_key, "point": point,
+                "labelA": label_a, "labelB": label_b, "book": book.get("title"),
+                "bookKey": book.get("key"), "over": over,
+                "fairA": (1 / price_a) / over, "fairB": (1 / price_b) / over,
+                "confidence": confidence}
+        old = pairs.get(key)
+        if not old or priority(cand["bookKey"]) < priority(old["bookKey"]) or (
+                priority(cand["bookKey"]) == priority(old["bookKey"]) and cand["over"] < old["over"]):
+            pairs[key] = cand
+        add_offer(key + "|A", price_a, book, updated_ms)
+        add_offer(key + "|B", price_b, book, updated_ms)
+
+    for book in ev.get("bookmakers") or []:
+        book_updated = _parse_dt(book.get("last_update"))
+        book_updated_ms = int(book_updated.timestamp() * 1000) if book_updated else None
+        for market in book.get("markets") or []:
+            outcomes = market.get("outcomes") or []
+            m_updated = _parse_dt(market.get("last_update"))
+            updated_ms = int(m_updated.timestamp() * 1000) if m_updated else book_updated_ms
+            if market.get("key") == "btts":
+                yes = next((o for o in outcomes if o.get("name") == "Yes"), None)
+                no = next((o for o in outcomes if o.get("name") == "No"), None)
+                if yes and no:
+                    add_pair("btts", "Ambos marcan", "btts", None, "Sí", "No",
+                             _num(yes.get("price")), _num(no.get("price")), book, updated_ms, 1)
+            elif market.get("key") in ("totals", "alternate_totals_corners", "alternate_totals_cards"):
+                points = []
+                for outcome in outcomes:
+                    if outcome.get("point") is not None and outcome.get("point") not in points:
+                        points.append(outcome.get("point"))
+                for point in points:
+                    over_o = next((o for o in outcomes if o.get("name") == "Over" and o.get("point") == point), None)
+                    under_o = next((o for o in outcomes if o.get("name") == "Under" and o.get("point") == point), None)
+                    if not over_o or not under_o:
+                        continue
+                    if market["key"] == "totals" and not (0.5 <= point <= 4.5):
+                        continue
+                    if market["key"] == "alternate_totals_corners" and not (7.5 <= point <= 12.5):
+                        continue
+                    if market["key"] == "alternate_totals_cards" and not ((1.5 <= point <= 6.5) or (15.5 <= point <= 55.5)):
+                        continue
+                    market_name = "Goles" if market["key"] == "totals" else "Córners" if market["key"] == "alternate_totals_corners" else "Tarjetas"
+                    suffix = " pts" if market["key"] == "alternate_totals_cards" and point > 10 else ""
+                    confidence = 1 if market["key"] == "totals" else 0.82 if market["key"] == "alternate_totals_corners" else 0.62 if point > 10 else 0.78
+                    add_pair("%s:%s" % (market["key"], point), market_name, market["key"], point,
+                             "Over %s%s" % (point, suffix), "Under %s%s" % (point, suffix),
+                             _num(over_o.get("price")), _num(under_o.get("price")), book, updated_ms, confidence)
+            elif market.get("key") == "spreads":
+                for home_o in [o for o in outcomes if o.get("name") == ev.get("home_team") and abs(_num(o.get("point")) or 0) <= 2]:
+                    away_o = next((o for o in outcomes if o.get("name") == ev.get("away_team")
+                                   and abs((_num(o.get("point")) or 0) + (_num(home_o.get("point")) or 0)) < 1e-9), None)
+                    if away_o:
+                        add_pair("spreads:%s" % home_o.get("point"), "Hándicap", "spreads", home_o.get("point"),
+                                 "%s %s" % (ev.get("home_team"), _fmt_point_server(home_o.get("point"))),
+                                 "%s %s" % (ev.get("away_team"), _fmt_point_server(away_o.get("point"))),
+                                 _num(home_o.get("price")), _num(away_o.get("price")), book, updated_ms, 0.95)
+
+    picks = []
+    now_ms = int(time.time() * 1000)
+    for pair in pairs.values():
+        for side in ("A", "B"):
+            label = pair["labelA"] if side == "A" else pair["labelB"]
+            fair = pair["fairA"] if side == "A" else pair["fairB"]
+            point_for_model = pair["point"] if side == "A" else -pair["point"] if pair["marketKey"] == "spreads" and pair["point"] is not None else pair["point"]
+            model_prob = _server_model_prob(item.get("strongModel"), pair["marketKey"], point_for_model, side)
+            calibrated = _calibrate_prob_server(fair, model_prob, pair["market"],
+                                                (item.get("strongModel") or {}).get("quality", 0.45))
+            lst = sorted(offers.get(pair["key"] + "|" + side) or [], key=_offer_sort_key)
+            if not lst:
+                continue
+            best = lst[0]
+            best_spain = next((o for o in lst if o.get("key") in SPAIN_BOOKS_SERVER), None)
+            second_spain = next((o for o in lst if best_spain and o.get("key") in SPAIN_BOOKS_SERVER
+                                 and o.get("group") != best_spain.get("group")), None)
+            betfair = next((o for o in lst if o.get("key") == "betfair_ex_eu"), None)
+            edge_of = lambda o: fair * o["effective"] - 1 if o else None
+            general_edge, spain_edge = edge_of(best), edge_of(best_spain)
+            second_spain_edge, betfair_edge = edge_of(second_spain), edge_of(betfair)
+            stale_offer = lambda o: bool(o and o.get("updated") and now_ms - o["updated"] > 3 * 3600 * 1000)
+            if best_spain and stale_offer(best_spain) and second_spain and not stale_offer(second_spain) and (second_spain_edge or -9) >= 0.03:
+                best_spain, spain_edge = second_spain, second_spain_edge
+                second_spain = next((o for o in lst if o.get("key") in SPAIN_BOOKS_SERVER
+                                     and o.get("group") != best_spain.get("group") and not stale_offer(o)), None)
+                second_spain_edge = edge_of(second_spain)
+            if second_spain and stale_offer(second_spain):
+                second_spain = next((o for o in lst if o.get("key") in SPAIN_BOOKS_SERVER and best_spain
+                                     and o.get("group") != best_spain.get("group") and not stale_offer(o)), None)
+                second_spain_edge = edge_of(second_spain)
+            head, head_edge = best, general_edge
+            if best_spain and ((spain_edge or -9) >= 0.015 or not ((betfair_edge or -9) >= 0.03)):
+                head, head_edge = best_spain, spain_edge
+            elif betfair and (betfair_edge or -9) >= 0.03:
+                head, head_edge = betfair, betfair_edge
+            elif best_spain:
+                head, head_edge = best_spain, spain_edge
+            newest = max([o.get("updated") or 0 for o in lst] or [0])
+            stale = bool(head.get("updated") and ((newest and newest - head["updated"] > 3 * 3600 * 1000)
+                                                  or now_ms - head["updated"] > 3 * 3600 * 1000))
+            sharp_ref = priority(pair["bookKey"]) < 4
+            status, reason, cls = "SIN VALUE", "", "muted"
+            if spain_edge is not None and 0.03 <= spain_edge <= 0.12 and second_spain_edge is not None and second_spain_edge >= 0.03 and sharp_ref and not stale:
+                head, head_edge, status, cls, reason = best_spain, spain_edge, "VALUE", "ok", "Confirmado por otra casa española"
+            elif spain_edge is not None and spain_edge >= 0.03:
+                head, head_edge, status, cls = best_spain, spain_edge, "REVISAR", "warn"
+                reason = ("Value demasiado alto, puede ser cuota errónea" if spain_edge > 0.12 else
+                          "Cuota antigua" if stale else "Referencia débil" if not sharp_ref else
+                          "Sin confirmación de otra casa española")
+            elif betfair_edge is not None and betfair_edge >= 0.03:
+                head, head_edge, status, cls, reason = betfair, betfair_edge, "REVISAR", "warn", "Comprobar cuota y liquidez en Betfair.es"
+            elif general_edge is not None and general_edge >= 0.03:
+                head, head_edge, status, cls, reason = best, general_edge, "REVISAR", "warn", "Value solo en casa no española"
+            elif head_edge is not None and head_edge >= 0.015:
+                status, reason = "CERCA", "Cerca de value, todavía no claro"
+            calibrated_edge = calibrated * head["effective"] - 1 if calibrated is not None else None
+            own_edge = model_prob * head["effective"] - 1 if model_prob is not None else None
+            if status == "VALUE" and (calibrated_edge or -9) < 0.015:
+                status, cls, reason = "REVISAR", "warn", "Mercado da value, modelo propio no lo confirma"
+            elif status == "CERCA" and (calibrated_edge or -9) >= 0.03 and fair >= 0.58:
+                status, cls, reason = "MODELO", "warn", "Mercado cerca y modelo propio ve value"
+            age_min = (now_ms - head["updated"]) / 60000 if head.get("updated") else None
+            freshness_score = -3 if age_min is None else 4 if age_min <= 15 else 2 if age_min <= 60 else -4 if age_min <= 180 else -12
+            score = (100 if cls == "ok" else 65 if cls == "warn" else 35 if status == "CERCA" else 0)
+            score += min(max(calibrated_edge or 0, 0), 0.12) * 220 + (calibrated or 0) * 10
+            score += (pair.get("confidence") or 0.8) * 5 + freshness_score
+            if (head_edge or 0) > 0.12:
+                score -= 10
+            if cls == "warn" and head is best and head.get("key") not in SPAIN_BOOKS_SERVER and head.get("key") != "betfair_ex_eu":
+                score -= 15
+            score += _clamp(((calibrated or fair) - fair) * 160, -14, 14)
+            score += ((item.get("strongModel") or {}).get("quality", 0.45)) * 4
+            selection = ("Ambos marcan " + label if pair["market"] == "Ambos marcan" else
+                         "Hándicap " + label if pair["market"] == "Hándicap" else pair["market"] + " " + label)
+            target_edge = 0.02 if (calibrated_edge or 0) >= 0.03 else 0.03
+            min_price = None
+            if calibrated and 0 < calibrated < 1:
+                effective_min = (1 + target_edge) / calibrated
+                min_price = _ceil_cent(1 + (effective_min - 1) / 0.98 if head.get("exchange") else effective_min)
+            strong = item.get("strongModel") or {}
+            picks.append({
+                "id": "%s|%s|%s" % (ev.get("id") or "", pair["key"], side),
+                "eventId": ev.get("id") or "", "match": "%s - %s" % (ev.get("home_team"), ev.get("away_team")),
+                "home": ev.get("home_team"), "away": ev.get("away_team"),
+                "league": item.get("league"), "leagueKey": item.get("leagueKey"),
+                "date": ev.get("commence_time") or (item.get("ev") or {}).get("commence_time"),
+                "market": pair["market"], "marketKey": pair["marketKey"], "point": pair["point"],
+                "side": side, "handicapPoint": (pair["point"] if side == "A" else -pair["point"]) if pair["marketKey"] == "spreads" and pair["point"] is not None else None,
+                "selection": selection, "label": label, "fair": fair, "modelProb": model_prob,
+                "calibratedProb": calibrated, "calibratedEdge": calibrated_edge, "ownEdge": own_edge,
+                "modelQuality": strong.get("quality"), "price": head["price"],
+                "effectivePrice": head["effective"], "book": head["book"], "bookKey": head["key"],
+                "updated": head.get("updated"), "edge": head_edge, "spainEdge": spain_edge,
+                "secondSpainEdge": second_spain_edge, "betfairEdge": betfair_edge,
+                "generalEdge": general_edge, "status": status, "reason": reason, "cls": cls,
+                "score": score, "fairPrice": 1 / calibrated if calibrated else None,
+                "minPrice": min_price, "secondSpainPrice": second_spain.get("price") if second_spain else None,
+                "secondSpainBook": second_spain.get("book") if second_spain else None,
+                "betfairPrice": betfair.get("price") if betfair else None,
+                "refBook": pair["book"], "confidence": pair["confidence"], "stale": stale,
+                "strongModel": {k: strong.get(k) for k in
+                                ("lh", "la", "total", "cornersLambda", "cardsLambda", "quality", "notes",
+                                 "xgHome", "xgAway", "xgSource", "formHome", "formAway", "referee")} if strong else None,
+                "offersSummary": [{"key": o.get("key"), "book": o.get("book"), "price": o.get("price"),
+                                   "effective": o.get("effective"), "updated": o.get("updated")}
+                                  for o in lst if o.get("key") in SPAIN_BOOKS_SERVER or o.get("key") == "betfair_ex_eu" or priority(o.get("key")) < 4],
+            })
+    return sorted(picks, key=lambda p: p.get("score") or 0, reverse=True)
+
+
+def _alert_candidates(picks, settings):
+    min_prob = float(settings.get("minProb") or 65) / 100
+    min_edge = float(settings.get("minEdge") or 0) / 100
+    out = []
+    for pick in picks:
+        if (pick.get("calibratedProb") or 0) < min_prob or (pick.get("calibratedProb") or 0) > 0.92:
+            continue
+        if (pick.get("fair") or 0) < 0.58:
+            continue
+        if (pick.get("calibratedEdge") or -9) < min_edge or (pick.get("calibratedEdge") or 0) > 0.12:
+            continue
+        if not (1.10 <= (pick.get("price") or 0) <= 2.10):
+            continue
+        if pick.get("stale"):
+            continue
+        if settings.get("onlySpain") and pick.get("bookKey") not in SPAIN_BOOKS_SERVER and pick.get("bookKey") != "betfair_ex_eu":
+            continue
+        out.append(pick)
+    out.sort(key=lambda p: p.get("score") or 0, reverse=True)
+    chosen, per_match, per_match_market = [], {}, set()
+    for pick in out:
+        match_key = str(pick.get("eventId") or pick.get("match"))
+        market_key = (match_key, pick.get("market"))
+        if per_match.get(match_key, 0) >= 2 or market_key in per_match_market:
+            continue
+        chosen.append(pick)
+        per_match[match_key] = per_match.get(match_key, 0) + 1
+        per_match_market.add(market_key)
+        if len(chosen) >= int(settings.get("maxAlerts") or 10):
+            break
+    return chosen
+
+
+def _store_alerts(scan_id, picks):
+    conn = db()
+    new_alerts, seen = [], 0
+    cutoff = (_madrid_now() - datetime.timedelta(hours=18)).isoformat(timespec="seconds")
+    for pick in picks:
+        fingerprint = hashlib.sha256(("|".join(str(pick.get(k) or "") for k in
+                                               ("eventId", "marketKey", "point", "side", "bookKey"))).encode()).hexdigest()
+        row = conn.execute(
+            "SELECT id, price, calibrated_edge FROM alerts WHERE fingerprint=? AND created_at>=? ORDER BY id DESC LIMIT 1",
+            (fingerprint, cutoff)).fetchone()
+        improved = bool(row and ((pick.get("price") or 0) >= (row[1] or 0) + 0.03 or
+                                 (pick.get("calibratedEdge") or 0) >= (row[2] or 0) + 0.015))
+        if row and not improved:
+            conn.execute("UPDATE alerts SET last_seen_at=? WHERE id=?", (_iso_now(), row[0]))
+            seen += 1
+            continue
+        payload = dict(pick)
+        payload["fingerprint"] = fingerprint
+        payload["improved"] = improved
+        cur = conn.execute(
+            "INSERT INTO alerts(fingerprint, created_at, last_seen_at, read_at, scan_id, event_id, kickoff, league, "
+            "league_key, match_name, market, selection, book, book_key, price, min_price, fair, model_prob, "
+            "calibrated_prob, edge, calibrated_edge, status, reason, payload) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (fingerprint, _iso_now(), _iso_now(), None, scan_id, pick.get("eventId"), pick.get("date"),
+             pick.get("league"), pick.get("leagueKey"), pick.get("match"), pick.get("market"),
+             pick.get("selection"), pick.get("book"), pick.get("bookKey"), pick.get("price"),
+             pick.get("minPrice"), pick.get("fair"), pick.get("modelProb"), pick.get("calibratedProb"),
+             pick.get("edge"), pick.get("calibratedEdge"), pick.get("status"), pick.get("reason"),
+             json.dumps(payload)))
+        payload.update({"alertId": cur.lastrowid, "createdAt": _iso_now(), "unread": True})
+        new_alerts.append(payload)
+    conn.commit(); conn.close()
+    return new_alerts, seen
+
+
+async def _send_external_alerts(alerts, run):
+    if not alerts:
+        return {"telegram": False, "webhook": False}
+    result = {"telegram": False, "webhook": False}
+    lines = ["⚑ Value Studio V24: %d alerta(s) nueva(s)" % len(alerts)]
+    for pick in alerts[:5]:
+        kickoff = _parse_dt(pick.get("date"))
+        when = kickoff.astimezone(ZoneInfo("Europe/Madrid")).strftime("%d/%m %H:%M") if kickoff else ""
+        lines.append("\n%s · %s\n%s @ %.2f en %s\nCalibrada %.1f%% · value %+.1f%% · mínima %.2f · %s" % (
+            when, pick.get("match"), pick.get("selection"), pick.get("price") or 0, pick.get("book"),
+            (pick.get("calibratedProb") or 0) * 100, (pick.get("calibratedEdge") or 0) * 100,
+            pick.get("minPrice") or 0, pick.get("status")))
+    if PUBLIC_BASE_URL:
+        lines.append("\n" + PUBLIC_BASE_URL)
+    text = "\n".join(lines)[:3900]
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            if TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+                response = await client.post(
+                    "https://api.telegram.org/bot" + TELEGRAM_BOT_TOKEN + "/sendMessage",
+                    json={"chat_id": TELEGRAM_CHAT_ID, "text": text, "disable_web_page_preview": True})
+                result["telegram"] = response.status_code < 400
+            if ALERT_WEBHOOK_URL:
+                response = await client.post(ALERT_WEBHOOK_URL, json={
+                    "type": "value_alerts", "text": text, "alerts": alerts, "run": run})
+                result["webhook"] = response.status_code < 400
+    except Exception:
+        pass
+    return result
+
+
+async def _safe_internal(coro):
+    try:
+        return await coro
+    except Exception:
+        return None
+
+
+async def _extra_events_by_league():
+    cache_key = "footballodds:odds:v8"
+    res = cache_get(cache_key, 2700)
+    if not res:
+        data = await fetch_json("footballOdds", "https://footballoddsapi.com/v1/odds",
+                                {"X-Api-Key": KEYS["footballOdds"]}, {}, cost=1)
+        cache_set(cache_key, data)
+        res = {"source": "api", "age_seconds": 0, "data": data}
+    banned = ["women", "femen", "u17", "u19", "u20", "u21", "u23", "reserve",
+              "cup", "copa", "second", "liga 2", "2. liga", "division 2"]
+    out = {key: [] for key in EXTRA_LEAGUES}
+    for fixture in ((res.get("data") or {}).get("fixtures") or []):
+        country = str(fixture.get("country") or "").strip().lower()
+        name = str(fixture.get("league") or "").strip().lower()
+        if any(b in name for b in banned):
+            continue
+        for key, cfg in EXTRA_LEAGUES.items():
+            if country in cfg["countries"] and any(t in name for t in cfg["terms"]):
+                event = normalize_extra_event(fixture)
+                if event:
+                    out[key].append(event)
+                break
+    return out
+
+
+async def _run_scheduled_scan(trigger="manual", slot_key=None, settings_override=None):
+    if _SCAN_LOCK.locked():
+        return {"started": False, "running": True, "message": "Ya hay un escaneo en curso"}
+    async with _SCAN_LOCK:
+        settings = _sanitize_scheduler_settings(settings_override or _scheduler_settings())
+        group = settings.get("group") or "todo"
+        started_at = _iso_now()
+        odds_before, statshub_before = usage_count("oddsApi"), usage_count("statshubMcp")
+        conn = db()
+        try:
+            cur = conn.execute(
+                "INSERT INTO scan_runs(slot_key, trigger_name, status, started_at, group_name, message) VALUES(?,?,?,?,?,?)",
+                (slot_key, trigger, "running", started_at, group, "Escaneando"))
+            scan_id = cur.lastrowid
+            conn.commit()
+        except sqlite3.IntegrityError:
+            conn.close()
+            return {"started": False, "running": False, "message": "Ese escaneo programado ya se hizo"}
+        conn.close()
+        _SCAN_STATE.update({"running": True, "trigger": trigger, "startedAt": started_at,
+                            "finishedAt": None, "message": "Escaneando ligas", "progress": None})
+        leagues_scanned = events_seen = candidates_count = checked = errors = 0
+        all_picks, detail = [], {"cacheLeagues": 0, "apiLeagues": 0, "skippedLeagues": 0,
+                                  "quotaSkippedLeagues": 0, "activeLeagues": 0,
+                                  "extraLeagues": 0, "extraEvents": 0,
+                                  "candidatesOutsideMain": 0, "checkedOutsideMain": 0,
+                                  "deepStoppedEarly": False,
+                                  "skippedCandidates": 0, "oddsBefore": odds_before,
+                                  "statshubBefore": statshub_before}
+        status, message = "ok", ""
+        try:
+            if not KEYS.get("oddsApi"):
+                raise RuntimeError("Falta ODDS_API_KEY")
+            guard = CAPS["oddsApi"] * float(settings.get("quotaGuard") or 90) / 100
+            cached_any = any(cache_get("odds:v8:" + k, 2700)
+                             for k in SCAN_GROUPS_SERVER.get(group, []))
+            if trigger != "manual" and usage_count("oddsApi") >= guard and not cached_any:
+                status, message = "skipped", "Escaneo saltado por protección de cuota Odds API"
+            else:
+                active = None
+                try:
+                    sports = await cached_fetch("odds-sports:v8", 6 * 3600, 0, "oddsApi",
+                                                "https://api.the-odds-api.com/v4/sports", {},
+                                                {"apiKey": KEYS["oddsApi"]}, cost=0)
+                    active = {x.get("key") for x in (sports.get("data") or []) if x and x.get("active") is not False}
+                    if not active:
+                        active = None
+                except Exception:
+                    active = None
+                group_keys = SCAN_GROUPS_SERVER.get(group, [])
+                keys = [k for k in group_keys if not active or k in active]
+                detail["activeLeagues"] = len(keys)
+                detail["skippedLeagues"] = len(group_keys) - len(keys)
+                cached_keys = [k for k in keys if cache_get("odds:v8:" + k, 2700)]
+                uncached_keys = [k for k in keys if k not in cached_keys]
+                if uncached_keys:
+                    # Si la cuota no da para todo, rota el orden para no
+                    # dejar siempre fuera las mismas ligas.
+                    seed = hashlib.sha256((slot_key or _madrid_now().strftime("%Y-%m-%d") + trigger).encode()).hexdigest()
+                    offset = int(seed[:8], 16) % len(uncached_keys)
+                    uncached_keys = uncached_keys[offset:] + uncached_keys[:offset]
+                ordered_keys = cached_keys + uncached_keys
+                reserve = int(settings.get("deepLimit") or 10) * 5
+                league_guard = (guard if trigger != "manual" else CAPS["oddsApi"]) - reserve
+                items, completed, planned_league_credits = [], 0, 0
+                semaphore = asyncio.Semaphore(6)
+                async def fetch_league(league_key):
+                    nonlocal completed, planned_league_credits
+                    cache_key = "odds:v8:" + league_key
+                    if not cache_get(cache_key, 2700):
+                        if usage_count("oddsApi") + planned_league_credits + 1 > league_guard:
+                            return league_key, None, True
+                        planned_league_credits += 1
+                    async with semaphore:
+                        try:
+                            res = await cached_fetch(cache_key, 2700, 0, "oddsApi",
+                                                     "https://api.the-odds-api.com/v4/sports/" + league_key + "/odds",
+                                                     {}, {"apiKey": KEYS["oddsApi"], "regions": "eu",
+                                                          "markets": "h2h", "oddsFormat": "decimal"}, cost=1)
+                        except Exception:
+                            res = None
+                        completed += 1
+                        _SCAN_STATE.update({"message": "Revisando todas las ligas (%d/%d)" % (completed, len(ordered_keys)),
+                                            "progress": "%d/%d ligas" % (completed, len(ordered_keys))})
+                        return league_key, res, False
+                results = await asyncio.gather(*(fetch_league(k) for k in ordered_keys)) if ordered_keys else []
+                for league_key, res, quota_skipped in results:
+                    if quota_skipped:
+                        detail["quotaSkippedLeagues"] += 1
+                        detail["skippedLeagues"] += 1
+                        continue
+                    if not res:
+                        errors += 1
+                        continue
+                    leagues_scanned += 1
+                    detail["cacheLeagues" if res.get("source") == "cache" else "apiLeagues"] += 1
+                    for ev in res.get("data") or []:
+                        events_seen += 1
+                        item = _analyse_h2h_event(ev, league_key)
+                        if item:
+                            items.append(item)
+                extra_keys = EXTRA_SCAN_GROUPS.get(group, [])
+                if extra_keys:
+                    _SCAN_STATE.update({"message": "Revisando ligas extra", "progress": "extra"})
+                    try:
+                        extra_by_league = await _extra_events_by_league()
+                        for league_key in extra_keys:
+                            leagues_scanned += 1
+                            detail["extraLeagues"] += 1
+                            for ev in extra_by_league.get(league_key) or []:
+                                events_seen += 1
+                                detail["extraEvents"] += 1
+                                item = _analyse_h2h_event(ev, league_key)
+                                if item:
+                                    items.append(item)
+                    except Exception:
+                        errors += 1
+                        detail["extraError"] = True
+                candidates = _select_scan_candidates(items, int(settings.get("deepLimit") or 10), _madrid_now())
+                detail["candidatesOutsideMain"] = sum(
+                    1 for x in candidates if x.get("leagueKey") not in PRINCIPALES_SERVER)
+                candidates_count = len(candidates)
+                for index, item in enumerate(candidates, 1):
+                    ev = item.get("ev") or {}
+                    _SCAN_STATE.update({"message": "Comprobando mercados %d/%d: %s - %s" % (
+                        index, len(candidates), ev.get("home_team"), ev.get("away_team")),
+                        "progress": "%d/%d partidos" % (index, len(candidates))})
+                    cache_key = "event-markets:v12:%s:%s" % (item.get("leagueKey"), ev.get("id"))
+                    if not cache_get(cache_key, 7200) and usage_count("oddsApi") + 5 > guard and trigger != "manual":
+                        detail["skippedCandidates"] += 1
+                        continue
+                    try:
+                        markets_res, stats_res, context_res = await asyncio.gather(
+                            cached_fetch(cache_key, 7200, 0, "oddsApi",
+                                         "https://api.the-odds-api.com/v4/sports/" + item["leagueKey"] +
+                                         "/events/" + str(ev.get("id")) + "/odds", {},
+                                         {"apiKey": KEYS["oddsApi"], "regions": "eu",
+                                          "markets": "totals,spreads,btts,alternate_totals_corners,alternate_totals_cards",
+                                          "oddsFormat": "decimal"}, cost=5),
+                            _safe_internal(auto_stats(_InternalRequest(), item["leagueKey"],
+                                                      ev.get("home_team"), ev.get("away_team"))),
+                            _safe_internal(model_context(_InternalRequest(), item["leagueKey"],
+                                                         ev.get("home_team"), ev.get("away_team"),
+                                                         str(ev.get("commence_time") or "")[:10])),
+                        )
+                        item["autoStats"] = (stats_res or {}).get("data") if isinstance(stats_res, dict) else None
+                        item["modelContext"] = (context_res or {}).get("data") if isinstance(context_res, dict) else None
+                        item["strongModel"] = _build_server_strong_model(item, item["autoStats"], item["modelContext"])
+                        picks = _analyse_event_markets_server(markets_res.get("data") or {}, item)
+                        all_picks.extend(picks)
+                        checked += 1
+                        if item.get("leagueKey") not in PRINCIPALES_SERVER:
+                            detail["checkedOutsideMain"] += 1
+                        # Mínimo 6 a fondo; si ya hay 2 alertas, no gastar más.
+                        if checked >= min(6, len(candidates)) and len(_alert_candidates(all_picks, settings)) >= 2:
+                            detail["deepStoppedEarly"] = True
+                            break
+                    except Exception:
+                        errors += 1
+                alert_picks = _alert_candidates(all_picks, settings)
+                new_alerts, seen_alerts = _store_alerts(scan_id, alert_picks)
+                detail.update({"alertsSeen": seen_alerts, "picksAnalysed": len(all_picks)})
+                run_summary = {"id": scan_id, "trigger": trigger, "group": group,
+                               "leagues": leagues_scanned, "events": events_seen,
+                               "candidates": candidates_count, "checked": checked,
+                               "alertsNew": len(new_alerts), "alertsSeen": seen_alerts}
+                detail["external"] = await _send_external_alerts(new_alerts, run_summary)
+                message = ("Escaneo terminado: %d alerta(s) nueva(s), %d ya conocida(s) · %d ligas · %d partidos · %d a fondo" %
+                           (len(new_alerts), seen_alerts, leagues_scanned, events_seen, checked))
+                if detail.get("quotaSkippedLeagues"):
+                    message += " · cuota: %d ligas sin revisar" % detail["quotaSkippedLeagues"]
+                detail["newAlerts"] = len(new_alerts)
+        except Exception as exc:
+            status, message = "error", str(exc)[:300]
+            errors += 1
+            new_alerts, seen_alerts = [], 0
+        if status == "skipped":
+            new_alerts, seen_alerts = [], 0
+        detail.update({"oddsAfter": usage_count("oddsApi"), "statshubAfter": usage_count("statshubMcp"),
+                       "oddsCredits": max(0, usage_count("oddsApi") - odds_before),
+                       "statshubCalls": max(0, usage_count("statshubMcp") - statshub_before)})
+        finished_at = _iso_now()
+        conn = db()
+        conn.execute(
+            "UPDATE scan_runs SET status=?, finished_at=?, leagues=?, events=?, candidates=?, checked=?, "
+            "alerts_new=?, alerts_seen=?, errors=?, message=?, payload=? WHERE id=?",
+            (status, finished_at, leagues_scanned, events_seen, candidates_count, checked,
+             len(locals().get("new_alerts") or []), int(locals().get("seen_alerts") or 0), errors,
+             message, json.dumps(detail), scan_id))
+        conn.commit(); conn.close()
+        _SCAN_STATE.update({"running": False, "finishedAt": finished_at, "message": message, "progress": None})
+        return {"started": True, "running": False, "scanId": scan_id, "status": status,
+                "message": message, "alertsNew": len(locals().get("new_alerts") or [])}
+
+
+def _start_scan_background(trigger="manual", slot_key=None, settings_override=None):
+    global _SCAN_TASK
+    if _SCAN_STATE.get("running") or (_SCAN_TASK and not _SCAN_TASK.done()):
+        return {"started": False, "running": True, "message": "Ya hay un escaneo en curso"}
+    _SCAN_STATE.update({"running": True, "trigger": trigger, "startedAt": _iso_now(),
+                        "finishedAt": None, "message": "Preparando escaneo", "progress": None})
+    _SCAN_TASK = asyncio.create_task(_run_scheduled_scan(trigger, slot_key, settings_override))
+    return {"started": True, "running": True, "message": "Escaneo lanzado"}
+
+
+def _due_scheduled_slot(settings, now=None):
+    if not settings.get("enabled"):
+        return None
+    now = now or _madrid_now()
+    catch_up = datetime.timedelta(hours=float(settings.get("catchUpHours") or 3))
+    due = []
+    for hhmm in settings.get("times") or []:
+        slot = _slot_datetime(now.date(), hhmm)
+        if slot <= now <= slot + catch_up:
+            due.append(slot)
+    if not due:
+        return None
+    slot = max(due)
+    slot_key = slot.strftime("%Y-%m-%dT%H:%M")
+    conn = db()
+    row = conn.execute("SELECT id FROM scan_runs WHERE slot_key=?", (slot_key,)).fetchone()
+    conn.close()
+    return None if row else (slot_key, slot)
+
+
+async def _scheduler_loop():
+    await asyncio.sleep(8)
+    while True:
+        try:
+            settings = _scheduler_settings()
+            due = _due_scheduled_slot(settings)
+            if due and not _SCAN_STATE.get("running"):
+                slot_key, slot = due
+                trigger = "programado" if abs((_madrid_now() - slot).total_seconds()) <= 120 else "recuperado"
+                _start_scan_background(trigger, slot_key)
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            await asyncio.sleep(60)
+
+
+@app.on_event("startup")
+async def _v24_startup():
+    global _SCHEDULER_TASK
+    db().close()
+    if not _SCHEDULER_TASK or _SCHEDULER_TASK.done():
+        _SCHEDULER_TASK = asyncio.create_task(_scheduler_loop())
+
+
+@app.get("/api/alerts")
+async def alerts_state(request: Request):
+    require_auth(request)
+    return _scheduler_public_state()
+
+
+@app.post("/api/alerts/settings")
+async def alerts_settings(request: Request):
+    require_auth(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    _save_scheduler_settings(payload if isinstance(payload, dict) else {})
+    return _scheduler_public_state()
+
+
+@app.post("/api/alerts/scan-now")
+async def alerts_scan_now(request: Request):
+    require_auth(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    settings = _scheduler_settings()
+    if isinstance(payload, dict):
+        settings.update({k: v for k, v in payload.items() if k in settings})
+    result = _start_scan_background("manual", None, settings)
+    state = _scheduler_public_state()
+    state.update(result)
+    return state
+
+
+@app.post("/api/alerts/read")
+async def alerts_read(request: Request):
+    require_auth(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    conn = db()
+    if isinstance(payload, dict) and payload.get("id"):
+        conn.execute("UPDATE alerts SET read_at=? WHERE id=? AND read_at IS NULL",
+                     (_iso_now(), int(payload["id"])))
+    else:
+        conn.execute("UPDATE alerts SET read_at=? WHERE read_at IS NULL", (_iso_now(),))
+    conn.commit(); conn.close()
+    return _scheduler_public_state()
+
+
+@app.api_route("/api/cron/scan", methods=["GET", "POST"])
+async def cron_scan(request: Request, force: int = 0):
+    secret = CRON_SECRET or APP_PASSWORD
+    if not secret:
+        raise HTTPException(status_code=400, detail="Configura CRON_SECRET para usar el cron externo")
+    provided = (request.headers.get("x-cron-secret") or request.headers.get("x-app-password")
+                or request.query_params.get("key") or "")
+    if not hmac.compare_digest(str(provided), str(secret)):
+        raise HTTPException(status_code=401, detail="Secreto de cron incorrecto")
+    settings = _scheduler_settings()
+    if force:
+        result = _start_scan_background("cron", None, settings)
+        return {"ok": True, **result, "nextRun": _next_scheduled_run(settings)}
+    due = _due_scheduled_slot(settings)
+    if due:
+        slot_key, slot = due
+        result = _start_scan_background("cron", slot_key, settings)
+        return {"ok": True, "due": slot_key, **result, "nextRun": _next_scheduled_run(settings)}
+    return {"ok": True, "due": None, "running": bool(_SCAN_STATE.get("running")),
+            "nextRun": _next_scheduled_run(settings), "message": "Sin escaneo debido ahora"}
+
+
+
 HTML = r"""
 <!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Value Studio</title>
@@ -3327,6 +4687,7 @@ details.league-picker{margin-top:14px;border-top:1px solid #22385e;padding-top:1
 .teams{font-size:18px;font-weight:900;line-height:1.35;margin:10px 0 12px}.teams span{display:block}.odds-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:9px}.odds-box{background:#13243f;border:1px solid #2b4166;border-radius:14px;padding:11px;text-align:center;position:relative}.odds-box.value{border-color:#22c55e;background:#0d2b1d}.odds-box.review{border-color:#f59e0b;background:#2b1d08}.odds-box .sel{font-size:12px;color:#93a7c7;font-weight:900;text-transform:uppercase;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.odds-box .price{font-size:24px;font-weight:950;margin:3px 0}.odds-box .prob{font-size:13px;color:#cbd8ec}.odds-box .edge{font-size:13px;font-weight:900}.edge.pos{color:#4ade80}.edge.neg{color:#94a3b8}.odds-box .book{font-size:11px;color:#7f93b5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:3px}.save-mini{margin-top:8px;width:100%;padding:7px;background:#1e3a5f;font-size:12px}
 .match-foot{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:12px;color:#9db0cf;font-size:13px}.market-strip{display:flex;flex-wrap:wrap;gap:6px}.market-strip span{background:#0b1930;border:1px solid #22385e;border-radius:999px;padding:5px 8px}.analyse-btn{background:#1d4ed8;white-space:nowrap}
 .match-detail{display:none;margin-top:14px;border-top:1px solid #22385e;padding-top:14px}.match-detail.open{display:block}.detail-note{color:#93a7c7;font-size:13px;line-height:1.45}.line-detail{background:#0b1930;border:1px solid #22385e;border-radius:12px;padding:10px;margin:8px 0;line-height:1.45}
+.scheduler-state{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin:12px 0}.scheduler-state div{background:#081426;border:1px solid #22385e;border-radius:13px;padding:11px}.scheduler-state span{display:block;color:#93a7c7;font-size:12px;font-weight:800}.scheduler-state b{display:block;margin-top:4px;line-height:1.35}.alert-card{background:#0b1930;border:1px solid #22385e;border-radius:15px;padding:13px;margin:10px 0}.alert-card.unread{border-color:#22c55e;box-shadow:inset 4px 0 0 #22c55e}.alert-head{display:flex;justify-content:space-between;gap:10px;align-items:flex-start}.run-row{display:flex;justify-content:space-between;gap:12px;padding:9px 0;border-bottom:1px solid #22385e;line-height:1.45}.nav-badge{display:inline-grid;place-items:center;min-width:20px;height:20px;padding:0 5px;border-radius:999px;background:#dc2626;color:#fff;font-size:11px;font-weight:950;vertical-align:top;margin-left:5px}.bottom-nav button,.side-nav button{position:relative}@media(max-width:760px){.scheduler-state{grid-template-columns:1fr 1fr}}
 .prob{line-height:1.45}.market-table{display:grid;gap:8px}.market-row{display:grid;grid-template-columns:118px 1fr;gap:10px;background:#0b1930;border:1px solid #22385e;border-radius:13px;padding:11px}.market-row>b{color:#93c5fd}.market-row .vals{display:flex;flex-wrap:wrap;gap:6px}.val{background:#13243f;border-radius:9px;padding:5px 8px}.val b{color:#fff}.nextgoal{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}.ng{background:#13243f;border-radius:10px;padding:8px 4px;text-align:center}.ng span{display:block;color:#93a7c7;font-size:11px}.ng b{font-size:15px}
 .scenario{display:flex;flex-wrap:wrap;align-items:end;gap:8px;background:#0b1930;border:1px solid #22385e;border-radius:13px;padding:11px;margin-top:10px}.scenario label{color:#93a7c7;font-size:12px;font-weight:800}.scenario input{width:72px;margin-top:4px}.scenOut{flex-basis:100%;line-height:1.55}
 .fixture-card{display:grid;grid-template-columns:74px 1fr auto;gap:12px;align-items:center;background:#0e1d34;border:1px solid #22385e;border-radius:16px;padding:14px;margin:10px 0}.fixture-time{color:#93c5fd;font-weight:900}.fixture-teams{font-weight:900;line-height:1.4}.fixture-score{font-size:24px;font-weight:950;background:#13243f;border-radius:12px;padding:8px 12px;text-align:center}.fixture-meta{color:#93a7c7;font-size:13px}
@@ -3339,19 +4700,19 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 @media(max-width:640px){body{padding-left:10px;padding-right:10px}.hero{display:block;padding:20px}.hero .primary{width:100%;margin-top:8px}.kpi-grid{grid-template-columns:repeat(2,1fr)}.action-grid{grid-template-columns:1fr 1fr}.action{min-height:132px;padding:15px}.form-grid{grid-template-columns:1fr 1fr}.preset-row{grid-template-columns:1fr 1fr}.league-actions{grid-template-columns:1fr}.toggle-row{grid-template-columns:1fr}.market-row{grid-template-columns:1fr}.nextgoal{grid-template-columns:repeat(3,1fr)}.vs-grid{grid-template-columns:1fr}.vs{margin:0 auto}.stat-cards{grid-template-columns:1fr}.pick-controls{grid-template-columns:1fr 1fr}.fixture-card{grid-template-columns:58px 1fr auto;padding:12px}.teams{font-size:16px}.odds-box .price{font-size:21px}.screen-head{align-items:flex-start}.brand span{display:none}}
 @media(min-width:920px){body{padding-left:238px;padding-bottom:34px}.bottom-nav{display:none}.side-nav{display:flex;flex-direction:column;gap:7px;position:fixed;left:0;top:0;bottom:0;width:218px;padding:84px 16px 18px;background:#081426;border-right:1px solid #1c2f4f;z-index:20}.side-nav button{text-align:left;background:transparent;color:#9db0cf;padding:13px 14px}.side-nav button.active{background:#12325f;color:#fff}.topbar{margin-left:-224px;padding-left:18px;padding-right:18px}}
 </style></head><body>
-<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 22</div></header>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 24</div></header>
 <nav class="side-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
 <button data-nav="directo" onclick="showScreen('directo')">●&nbsp; Directo</button>
 <button data-nav="explorador" onclick="showScreen('explorador')">◉&nbsp; Explorador</button>
 <button data-nav="sistemas" onclick="showScreen('sistemas')">≡&nbsp; Sistemas</button>
-<button data-nav="alarmas" onclick="showScreen('alarmas')">⚑&nbsp; Alarmas</button>
+<button data-nav="alarmas" onclick="showScreen('alarmas')">⚑&nbsp; Alarmas<span id="alarmBadgeSide" class="nav-badge" hidden>0</span></button>
 <button data-nav="mas" onclick="showScreen('mas')">☰&nbsp; Más</button>
 </nav>
 <main>
 <section id="screen-inicio" class="screen active">
-<div class="hero"><div><p class="eyebrow">SIN 1X2 · MODELO FUERTE · CALIBRADA ≥65%</p><h1>Tus 3 mejores picks del día</h1><p>Busco value con probabilidad calibrada del 65% o más: mercado sin margen mezclado con modelo propio por mercado, xG, forma, estadísticas StatsHub MCP por mercado si está conectado (web de respaldo), alineaciones StatsHub/Sofascore, bajas y árbitro. El 1X2 solo se usa como referencia para calcular probabilidades, nunca como pick.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar 3 picks de hoy</button></div>
+<div class="hero"><div><p class="eyebrow">SIN 1X2 · MODELO FUERTE · CALIBRADA ≥65%</p><h1>Tus 3 mejores picks del día</h1><p>Reviso todas las ligas activas y busco value con probabilidad calibrada del 65% o más: mercado sin margen mezclado con modelo propio por mercado, xG, forma, estadísticas StatsHub MCP por mercado si está conectado (web de respaldo), alineaciones StatsHub/Sofascore, bajas y árbitro. El 1X2 solo se usa como referencia para calcular probabilidades, nunca como pick.</p></div><button class="primary" onclick="generateDailyPicks()">Lanzar 3 picks de hoy</button></div>
 <div id="dailyPicksHome"></div>
 <div class="kpi-grid">
 <div class="kpi green"><b id="homeGreen">0</b><span>Value en mercados</span></div>
@@ -3381,9 +4742,9 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <button class="chip" data-profile="tarjetas" onclick="applyProfile('tarjetas')">Tarjetas</button>
 </div>
 <div class="scan-row"><span>Ligas</span><div class="segmented" id="scanSegmented">
-<button class="active" data-scan="principales" onclick="setScanGroup('principales')">Principales</button>
+<button data-scan="principales" onclick="setScanGroup('principales')">Principales</button>
 <button data-scan="europa" onclick="setScanGroup('europa')">Europa</button>
-<button data-scan="todo" onclick="setScanGroup('todo')">Todo</button>
+<button class="active" data-scan="todo" onclick="setScanGroup('todo')">Todo</button>
 </div></div>
 <div class="search-row"><input id="filterSearch" placeholder="Buscar equipo o liga" oninput="toggleSpain()"><button class="ghost" onclick="toggleFilters()">Filtros</button></div>
 <div id="filterPanel" class="filter-panel" hidden>
@@ -3404,7 +4765,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 </div>
 <details class="league-picker"><summary>Buscar una liga concreta</summary><div class="league-actions"><select id="league"><optgroup label="España"><option value="soccer_spain_la_liga">LaLiga</option><option value="soccer_spain_segunda_division">Segunda</option><option value="soccer_spain_copa_del_rey">Copa del Rey</option></optgroup><optgroup label="Inglaterra"><option value="soccer_epl">Premier League</option><option value="soccer_efl_champ">Championship</option><option value="soccer_england_league1">League One</option><option value="soccer_england_league2">League Two</option><option value="soccer_fa_cup">FA Cup</option><option value="soccer_england_efl_cup">EFL Cup</option><option value="soccer_england_efl_trophy">EFL Trophy</option></optgroup><optgroup label="Italia"><option value="soccer_italy_serie_a">Serie A</option><option value="soccer_italy_serie_b">Serie B</option><option value="soccer_italy_coppa_italia">Coppa Italia</option></optgroup><optgroup label="Alemania"><option value="soccer_germany_bundesliga">Bundesliga</option><option value="soccer_germany_bundesliga2">Bundesliga 2</option><option value="soccer_germany_dfb_pokal">DFB Pokal</option><option value="soccer_germany_liga3">Liga 3 Alemania</option><option value="soccer_germany_bundesliga_women">Bundesliga femenina</option></optgroup><optgroup label="Francia"><option value="soccer_france_ligue_one">Ligue 1</option><option value="soccer_france_ligue_two">Ligue 2</option><option value="soccer_france_coupe_de_france">Copa de Francia</option></optgroup><optgroup label="Resto de Europa"><option value="soccer_netherlands_eredivisie">Eredivisie</option><option value="soccer_portugal_primeira_liga">Primeira Liga</option><option value="soccer_belgium_first_div">Bélgica</option><option value="soccer_spl">Escocia</option><option value="soccer_austria_bundesliga">Austria</option><option value="soccer_switzerland_superleague">Suiza</option><option value="soccer_turkey_super_league">Turquía</option><option value="soccer_greece_super_league">Grecia</option><option value="soccer_poland_ekstraklasa">Polonia</option><option value="soccer_denmark_superliga">Dinamarca</option><option value="soccer_norway_eliteserien">Noruega</option><option value="soccer_sweden_allsvenskan">Suecia</option><option value="soccer_sweden_superettan">Superettan Suecia</option><option value="soccer_finland_veikkausliiga">Finlandia</option><option value="soccer_league_of_ireland">Irlanda</option><option value="soccer_russia_premier_league">Rusia</option></optgroup><optgroup label="UEFA y selecciones Europa"><option value="soccer_uefa_champs_league">Champions League</option><option value="soccer_uefa_europa_league">Europa League</option><option value="soccer_uefa_europa_conference_league">Conference League</option><option value="soccer_uefa_nations_league">Nations League</option><option value="soccer_uefa_champs_league_qualification">Previa Champions</option><option value="soccer_uefa_champs_league_women">Champions femenina</option><option value="soccer_uefa_european_championship">Eurocopa</option><option value="soccer_uefa_euro_qualification">Clasificación Eurocopa</option><option value="soccer_fifa_world_cup_qualifiers_europe">Clasificación Mundial Europa</option></optgroup><optgroup label="Extra Europa (segunda fuente)"><option value="extra:chequia">Chequia extra</option><option value="extra:croacia">Croacia extra</option><option value="extra:serbia">Serbia extra</option><option value="extra:rumania">Rumanía extra</option><option value="extra:hungria">Hungría extra</option><option value="extra:eslovaquia">Eslovaquia extra</option><option value="extra:eslovenia">Eslovenia extra</option><option value="extra:bulgaria">Bulgaria extra</option><option value="extra:ucrania">Ucrania extra</option><option value="extra:israel">Israel extra</option><option value="extra:chipre">Chipre extra</option><option value="extra:islandia">Islandia extra</option><option value="extra:estonia">Estonia extra</option></optgroup><optgroup label="Resto del mundo"><option value="soccer_usa_mls">MLS</option><option value="soccer_mexico_ligamx">Liga MX</option><option value="soccer_brazil_campeonato">Brasil Serie A</option><option value="soccer_brazil_serie_b">Brasil Serie B</option><option value="soccer_argentina_primera_division">Argentina</option><option value="soccer_chile_campeonato">Chile</option><option value="soccer_conmebol_copa_libertadores">Libertadores</option><option value="soccer_conmebol_copa_sudamericana">Sudamericana</option><option value="soccer_japan_j_league">Japón</option><option value="soccer_korea_kleague1">Corea del Sur</option><option value="soccer_australia_aleague">Australia</option><option value="soccer_saudi_arabia_pro_league">Arabia Saudí</option><option value="soccer_china_superleague">China</option><option value="soccer_africa_cup_of_nations">Copa África</option><option value="soccer_fifa_world_cup">Mundial</option><option value="soccer_fifa_world_cup_qualifiers_south_america">Clasificación Mundial Sudamérica</option><option value="soccer_fifa_world_cup_womens">Mundial femenino</option><option value="soccer_fifa_club_world_cup">Mundial de Clubes</option><option value="soccer_concacaf_gold_cup">Copa Oro</option><option value="soccer_concacaf_leagues_cup">Leagues Cup</option><option value="soccer_conmebol_copa_america">Copa América</option></optgroup></select><button onclick="loadOdds()">Cargar liga</button><button class="ghost" onclick="loadOdds(1)">Actualizar</button></div></details>
 </div>
-<div id="odds"><div class="empty"><b>Todavía no has buscado</b>Pulsa Buscar para cargar el cupón de las ligas principales.<br><br><button class="primary" onclick="scanSelected()">Buscar value</button></div></div>
+<div id="odds"><div class="empty"><b>Todavía no has buscado</b>Pulsa Buscar para cargar el cupón de todas las ligas activas.<br><br><button class="primary" onclick="scanSelected()">Buscar value</button></div></div>
 </section>
 
 <section id="screen-directo" class="screen">
@@ -3439,16 +4800,34 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 </section>
 
 <section id="screen-alarmas" class="screen">
-<div class="screen-head"><div><h2>Alarmas</h2><p>Avisos cuando aparezca value en el cupón.</p></div></div>
-<div class="panel">
+<div class="screen-head"><div><h2>Alarmas y escaneos</h2><p>El servidor busca value sin 1X2 a las horas programadas y guarda solo alertas nuevas.</p></div><button class="primary" onclick="runScheduledScanNow()">Escanear ahora</button></div>
+<div class="panel"><h3>Estado</h3><div id="schedulerState"><div class="loading">Cargando programación…</div></div></div>
+<div class="panel"><h3>Programación automática</h3>
 <div class="form-grid">
+<label class="toggle"><input type="checkbox" id="schedEnabled" onchange="markSchedulerDirty()"> Escaneos activados</label>
+<div class="field"><label>Horas (Madrid, separadas por coma)</label><input id="schedTimes" type="text" value="09:30, 16:30" onchange="markSchedulerDirty()"></div>
+<div class="field"><label>Ligas</label><select id="schedGroup" onchange="markSchedulerDirty()"><option value="todo">Todo</option><option value="europa">Europa</option><option value="principales">Principales</option></select></div>
+<div class="field"><label>Máx. partidos a fondo</label><input id="schedDeep" type="number" min="1" max="12" step="1" value="10" onchange="markSchedulerDirty()"></div>
+<div class="field"><label>Calibrada mínima %</label><input id="schedProb" type="number" min="50" max="90" step="1" value="65" onchange="markSchedulerDirty()"></div>
+<div class="field"><label>Value calibrado mínimo %</label><input id="schedEdge" type="number" min="0" max="15" step="0.5" value="3" onchange="markSchedulerDirty()"></div>
+<div class="field"><label>Máx. alertas por escaneo</label><input id="schedMax" type="number" min="1" max="25" step="1" value="10" onchange="markSchedulerDirty()"></div>
+<div class="field"><label>Protección cuota Odds %</label><input id="schedQuota" type="number" min="50" max="100" step="1" value="90" onchange="markSchedulerDirty()"></div>
+<label class="toggle"><input type="checkbox" id="schedSpain" onchange="markSchedulerDirty()"> Solo España / Betfair</label>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px"><button class="primary" onclick="saveSchedulerSettings()">Guardar programación</button><button class="ghost" onclick="runScheduledScanNow()">Escanear ahora</button><button class="ghost" onclick="enableNotifications()">Activar notificaciones</button></div>
+<p class="detail-note">Por defecto: 09:30 y 16:30, TODAS las ligas activas más ligas extra como radar, mínimo 6 y máximo 10 partidos a fondo, calibrada ≥65% y value ≥3%. Si tras 6 ya hay 2 alertas, para y no gasta más. Sin caché y con todas activas serían hasta unos 117 créditos Odds API por escaneo; en la práctica solo cuentan las ligas en temporada y la caché de 45 min reduce mucho. La misma alerta no se repite en 18 h salvo que la cuota suba 0,03 o el value mejore 1,5 puntos.</p>
+<p class="detail-note">Si Render gratuito está dormido a la hora exacta, el escaneo se recupera al despertar si han pasado menos de 3 h. Para avisos fuera de la app puedes conectar Telegram con TELEGRAM_BOT_TOKEN y TELEGRAM_CHAT_ID en Render.</p>
+</div>
+<div class="panel"><div class="screen-head" style="margin:0"><div><h3>Alertas</h3><p id="alertsSummary">Cargando…</p></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="ghost" onclick="loadAlerts(false)">Actualizar</button><button class="ghost" onclick="markAlertsRead()">Marcar leídas</button></div></div><div id="alertsList" style="margin-top:12px"></div></div>
+<div class="panel"><h3>Últimos escaneos</h3><div id="scanRunsOut">Cargando…</div></div>
+<div class="panel"><details><summary>Comprobación manual con el cupón actual</summary>
+<div class="form-grid" style="margin-top:12px">
 <div class="field"><label>Value mínimo %</label><input id="alarmEdge" type="number" step="0.5" value="3"></div>
 <div class="field"><label>Probabilidad mínima %</label><input id="alarmProb" type="number" step="1" value="0"></div>
 <label class="toggle"><input type="checkbox" id="autoAlarms"> Avisar tras buscar</label>
 </div>
-<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px"><button class="primary" onclick="checkAlarms(true)">Comprobar ahora</button><button class="ghost" onclick="enableNotifications()">Activar notificaciones</button></div>
-<div id="alarmsOut" style="margin-top:14px"></div>
-</div>
+<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px"><button class="primary" onclick="checkAlarms(true)">Comprobar cupón actual</button></div>
+<div id="alarmsOut" style="margin-top:14px"></div></details></div>
 </section>
 
 <section id="screen-mas" class="screen">
@@ -3456,8 +4835,8 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="action-grid" style="margin-bottom:12px"><button class="action" onclick="showScreen('explorador')"><span class="icon">◉</span><b>Explorador</b><span>Forma, H2H y últimos partidos.</span></button><button class="action" onclick="showScreen('alarmas')"><span class="icon">⚑</span><b>Alarmas</b><span>Avisos cuando aparezca value.</span></button></div>
 <div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
 <div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100" onchange="setBank(this.value)"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
-<div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas principales. 2. Elige 6 partidos y, si no salen 3 picks con probabilidad calibrada del 65% o más, revisa hasta 10. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula modelo propio por mercado con forma ponderada, xG real en ligas top cuando responde o xG estimado por tiros, estadísticas StatsHub MCP de goles, córners, tarjetas, tiros y faltas si está conectado (web pública de respaldo), alineaciones previstas StatsHub y confirmadas Sofascore/API-Football, bajas/dudosos y árbitro con histórico si existe. 5. Mezcla mercado y modelo en una probabilidad calibrada y ordena solo picks sin 1X2 con calibrada ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
-<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 22: StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
+<div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa todas las ligas activas y las extra como radar. 2. Elige 14 candidatos mezclando principales y resto de ligas, comprueba mínimo 8 a fondo y, si no salen 3 picks con probabilidad calibrada del 65% o más, sigue hasta 14. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula modelo propio por mercado con forma ponderada, xG real en ligas top cuando responde o xG estimado por tiros, estadísticas StatsHub MCP de goles, córners, tarjetas, tiros y faltas si está conectado (web pública de respaldo), alineaciones previstas StatsHub y confirmadas Sofascore/API-Football, bajas/dudosos y árbitro con histórico si existe. 5. Mezcla mercado y modelo en una probabilidad calibrada y ordena solo picks sin 1X2 con calibrada ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Escaneos programados V24</b><div class="muted">En Alarmas puedes fijar horas. El servidor revisa todas las ligas activas, elige candidatos, comprueba mercados sin 1X2 con modelo fuerte y guarda alertas nuevas sin repetir la misma. Si Render gratuito duerme, recupera el escaneo al despertar dentro de 3 h.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
+<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 24: picks del día y alertas revisando todas las ligas activas. StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
 </section>
 </main>
 <nav class="bottom-nav">
@@ -3465,7 +4844,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <button data-nav="prepartido" onclick="showScreen('prepartido')"><span>▦</span>Prepartido</button>
 <button data-nav="directo" onclick="openLive()"><span>●</span>Directo</button>
 <button data-nav="sistemas" onclick="showScreen('sistemas')"><span>≡</span>Sistemas</button>
-<button data-nav="mas" onclick="showScreen('mas')"><span>☰</span>Más</button>
+<button data-nav="mas" onclick="showScreen('mas')"><span>☰</span>Más<em id="alarmBadgeBottom" class="nav-badge" hidden>0</em></button>
 </nav>
 <script>
 let timer=null;
@@ -3474,7 +4853,7 @@ async function api(path,options={}){
   const pw=sessionStorage.getItem('appPassword')||'';
   if(pw) headers['x-app-password']=pw;
   let r=await fetch(path,{...options,headers});
-  if(r.status===401){
+  if(r.status===401&&!options.silentAuth){
     const p=prompt('Contraseña de la app');
     if(p){sessionStorage.setItem('appPassword',p);return api(path,options);}
   }
@@ -3760,7 +5139,7 @@ function probabilityHtml(ev,lines,ref,leagueKey,delayed){
     +row('Marcadores',scores.slice(0,3).map(x=>val(x.h+'-'+x.a,x.p)).join(''))
     +'</div><h3 style="margin-top:14px">NextGoal · probabilidad de gol</h3>'+nextGoal
     +scenario
-    +'<p class="detail-note">Probabilidad 1X2 sin margen de la casa de referencia. Al actualizar mercados, la V22 mezcla mercado con modelo propio por mercado: Dixon-Coles para goles, binomial negativa para córners/tarjetas, xG, alineaciones, bajas y árbitro.</p>'
+    +'<p class="detail-note">Probabilidad 1X2 sin margen de la casa de referencia. Al actualizar mercados, la V24 mezcla mercado con modelo propio por mercado: Dixon-Coles para goles, binomial negativa para córners/tarjetas, xG, alineaciones, bajas y árbitro.</p>'
     +realButton+'</div>';
 }
 const SPAIN_BOOKS=new Set(['sport888','betsson','williamhill','winamax_es','betclic_es']);
@@ -3952,7 +5331,7 @@ function renderStrongModel(p){
   const model=p&&p.strongModel;
   if(!model)return '';
   const notes=(model.notes||[]).map(x=>'<span class="pick-tag">'+esc(x)+'</span>').join('');
-  return '<div class="auto-stats"><h4>Modelo fuerte V22 · calidad '+esc(modelQualityLabel(model.quality))+' ('+Math.round((model.quality||0)*100)+'%)</h4>'
+  return '<div class="auto-stats"><h4>Modelo fuerte V24 · calidad '+esc(modelQualityLabel(model.quality))+' ('+Math.round((model.quality||0)*100)+'%)</h4>'
     +'<div class="pick-meta">Mercado <b>'+pctFmt(p.fair,1)+'</b> · modelo propio <b>'+pctFmt(p.modelProb,1)+'</b> · calibrada <b>'+pctFmt(p.calibratedProb,1)+'</b></div>'
     +'<div class="pick-meta" style="margin-top:6px">Goles esperados modelo '+Number(model.lh).toFixed(2)+' - '+Number(model.la).toFixed(2)
     +' · córners '+Number(model.cornersLambda).toFixed(1)+' · tarjetas '+Number(model.cardsLambda).toFixed(1)+'</div>'
@@ -4234,14 +5613,14 @@ function madridDateKey(value){
 }
 function selectDailyCandidates(analysed,limit=8){
   const now=Date.now(),today=madridDateKey(now);
-  const priority={'soccer_spain_la_liga':30,'soccer_epl':28,'soccer_italy_serie_a':26,'soccer_germany_bundesliga':25,'soccer_france_ligue_one':24,'soccer_uefa_champs_league':29,'soccer_uefa_europa_league':23,'soccer_spain_segunda_division':22,'soccer_netherlands_eredivisie':21,'soccer_portugal_primeira_liga':20,'soccer_efl_champ':18};
+  const priority={'soccer_spain_la_liga':12,'soccer_epl':11,'soccer_italy_serie_a':10,'soccer_germany_bundesliga':10,'soccer_france_ligue_one':9,'soccer_uefa_champs_league':12,'soccer_uefa_europa_league':9,'soccer_spain_segunda_division':9,'soccer_netherlands_eredivisie':8,'soccer_portugal_primeira_liga':8,'soccer_efl_champ':7};
   const scored=(analysed||[]).filter(item=>{
     const t=Date.parse(item.ev.commence_time||'');
     return item.ev.id&&item.leagueKey&&!item.leagueKey.startsWith('extra:')&&isFinite(t)&&t>now-10*60*1000&&t<now+36*3600*1000;
   }).map(item=>{
     if(!item.model)item.model=modelMetrics(item.ev,item.lines,item.leagueKey);
     const t=Date.parse(item.ev.commence_time),hours=(t-now)/3600000;
-    let score=(madridDateKey(t)===today?35:0)+(priority[item.leagueKey]||10)+Math.max(0,12-hours/3);
+    let score=(madridDateKey(t)===today?35:0)+(priority[item.leagueKey]||0)+Math.max(0,12-hours/3);
     if(item.model){
       [item.model.over25,item.model.btts,item.model.corners95,item.model.cards45].forEach(p=>{
         if(p===null||p===undefined||!isFinite(p))return;
@@ -4264,9 +5643,20 @@ function selectDailyCandidates(analysed,limit=8){
     if(chosen.length>=limit)return;
     const n=perLeague[x.item.leagueKey]||0;
     if(n>=2)return;
-    chosen.push(x.item);perLeague[x.item.leagueKey]=n+1;
+    x.item.candidateScore=x.score;chosen.push(x.item);perLeague[x.item.leagueKey]=n+1;
   });
-  scored.forEach(x=>{if(chosen.length<limit&&!chosen.includes(x.item))chosen.push(x.item);});
+  scored.forEach(x=>{if(chosen.length<limit&&!chosen.includes(x.item)){x.item.candidateScore=x.score;chosen.push(x.item);}});
+  const principales=new Set(SCAN_GROUPS.principales||[]);
+  const desiredOutside=Math.min(Math.ceil(limit*0.4),scored.filter(x=>!principales.has(x.item.leagueKey)).length);
+  while(chosen.filter(x=>!principales.has(x.leagueKey)).length<desiredOutside){
+    const best=scored.find(x=>!chosen.includes(x.item)&&!principales.has(x.item.leagueKey));
+    const mainChosen=chosen.filter(x=>principales.has(x.leagueKey));
+    if(!best||!mainChosen.length)break;
+    const worst=mainChosen.reduce((a,b)=>((a.candidateScore??999)<(b.candidateScore??999)?a:b));
+    if(best.score<(worst.candidateScore??0)-18)break;
+    best.item.candidateScore=best.score;chosen[chosen.indexOf(worst)]=best.item;
+  }
+  chosen.sort((a,b)=>(b.candidateScore||0)-(a.candidateScore||0));
   return chosen;
 }
 function normKey(s){
@@ -4405,23 +5795,23 @@ function renderDailyPicks(data){
   const html=!hasPicks
     ? '<div class="daily-panel"><div class="daily-head"><div><h2>3 picks del día · calibrada ≥65%</h2><p>Sin 1X2 · goles, ambos marcan, hándicap, córners y tarjetas.</p></div><button class="primary" onclick="generateDailyPicks()">'+(generatedToday?'Actualizar':'Lanzar ahora')+'</button></div>'+dailyBankRow()
       +(generatedToday
-        ? '<div class="empty"><b>Hoy no ha salido ningún pick ≥65%</b>He comprobado '+checked+' partidos y ninguno cumple probabilidad calibrada del 65% o más con value suficiente. No fuerzo picks por debajo del 65%.'+(generatedTime?'<br><br>Última revisión: '+generatedTime:'')+'</div>'
+        ? '<div class="empty"><b>Hoy no ha salido ningún pick ≥65%</b>He revisado todas las ligas activas y comprobado '+checked+' partidos a fondo y ninguno cumple probabilidad calibrada del 65% o más con value suficiente. No fuerzo picks por debajo del 65%.'+(generatedTime?'<br><br>Última revisión: '+generatedTime:'')+'</div>'
         : '<div class="empty"><b>Se lanzan solos al abrir</b>Si hoy todavía no están hechos, la app los prepara automáticamente buscando solo probabilidad calibrada del 65% o más. También puedes lanzarlos ahora.</div>')
       +'</div>'
-    : '<div class="daily-panel"><div class="daily-head"><div><h2>'+(data.date===today?'3 picks del día · calibrada ≥65%':'Últimos picks lanzados · calibrada ≥65%')+'</h2><p>Sin 1X2 · '+checked+' partidos comprobados a fondo'+(generatedTime?' · '+generatedTime:'')+'</p></div><button class="ghost" onclick="generateDailyPicks()">Actualizar</button></div>'
+    : '<div class="daily-panel"><div class="daily-head"><div><h2>'+(data.date===today?'3 picks del día · calibrada ≥65%':'Últimos picks lanzados · calibrada ≥65%')+'</h2><p>Sin 1X2 · todas las ligas · '+checked+' partidos a fondo'+(generatedTime?' · '+generatedTime:'')+'</p></div><button class="ghost" onclick="generateDailyPicks()">Actualizar</button></div>'
       +dailyBankRow()+'<div class="daily-grid">'+data.picks.map((p,i)=>dailyPickCard(p,i+1)).join('')+'</div>'
       +(data.picks.length<3?'<p class="warn">Solo han salido '+data.picks.length+' picks con probabilidad calibrada ≥65%. No completo con picks por debajo del 65%.</p>':'')
       +'<p class="detail-note">Regla simple: solo entran picks con probabilidad calibrada del 65% o más y mercado al menos 58%. Aun así, entra solo si la casa mantiene la cuota mínima o más. Verde: value confirmado en España. Ámbar: confirmar cuota exacta. CERCA: todavía no entra.</p></div>';
   ['dailyPicksHome','dailyPicksPanel'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML=html;});
 }
 function renderDailyLoading(text){
-  const html='<div class="daily-panel"><div class="daily-head"><div><h2>3 picks del día · calibrada ≥65%</h2><p>Sin 1X2 · buscando solo probabilidad calibrada del 65% o más.</p></div></div><div class="loading">'+esc(text)+'</div></div>';
+  const html='<div class="daily-panel"><div class="daily-head"><div><h2>3 picks del día · calibrada ≥65%</h2><p>Sin 1X2 · todas las ligas · buscando solo probabilidad calibrada del 65% o más.</p></div></div><div class="loading">'+esc(text)+'</div></div>';
   ['dailyPicksHome','dailyPicksPanel'].forEach(id=>{const el=document.getElementById(id);if(el)el.innerHTML=html;});
 }
 function loadStoredDailyPicks(){
   try{
     const data=JSON.parse(localStorage.getItem('dailyPicksV12')||'null');
-    return data&&data.version===19?data:null;
+    return data&&data.version>=21?data:null;
   }catch(e){return null;}
 }
 let dailyRunning=false;
@@ -4430,19 +5820,19 @@ async function generateDailyPicks(auto=false){
   dailyRunning=true;
   try{
   if(!auto)showScreen('prepartido');
-  setScanGroup('principales');applyProfile('todos');
-  renderDailyLoading('Buscando partidos de hoy en las ligas principales…');
-  const analysed=await scanOdds('principales',{skipConfirm:true});
+  setScanGroup('todo');applyProfile('todos');
+  renderDailyLoading('Buscando partidos de hoy en todas las ligas activas…');
+  const analysed=await scanOdds('todo',{skipConfirm:true});
   if(!analysed){renderDailyPicks(loadStoredDailyPicks());return;}
-  const candidates=selectDailyCandidates(analysed,10);
+  const candidates=selectDailyCandidates(analysed,14);
   if(!candidates.length){
-    const data={version:21,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,picks:[]};
+    const data={version:24,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,picks:[]};
     localStorage.setItem('dailyPicksV12',JSON.stringify(data));renderDailyPicks(data);return;
   }
   const allPicks=[];let checked=0;
   for(let i=0;i<candidates.length;i++){
     const item=candidates[i];
-    renderDailyLoading((i>=6?'Buscando más opciones con calibrada ≥65% ':'Comprobando mercados y forma automática ')+(i+1)+'/'+candidates.length+': '+item.ev.home_team+' - '+item.ev.away_team);
+    renderDailyLoading((i>=8?'Buscando más opciones con calibrada ≥65% ':'Comprobando mercados y forma automática ')+(i+1)+'/'+candidates.length+': '+item.ev.home_team+' - '+item.ev.away_team);
     try{
       await loadModelInputs(item);
       const res=await api('/api/event-markets?league='+encodeURIComponent(item.leagueKey)+'&event='+encodeURIComponent(item.ev.id));
@@ -4451,12 +5841,12 @@ async function generateDailyPicks(auto=false){
       item.marketPicks.sort((a,b)=>b.score-a.score);
       checked++;
       allPicks.push(...item.marketPicks);
-      if(i>=5&&selectTopDailyPicks(allPicks).length>=3)break;
+      if(i>=7&&selectTopDailyPicks(allPicks).length>=3)break;
     }catch(e){item.marketPicks=[];}
   }
-  lastMeta='3 picks sin 1X2 · calibrada ≥65% · '+checked+' partidos comprobados en todos los mercados';
+  lastMeta='3 picks sin 1X2 · todas las ligas · calibrada ≥65% · '+checked+' partidos a fondo';
   renderOdds(lastAnalysed,lastMeta);
-  const data={version:21,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,picks:selectTopDailyPicks(allPicks)};
+  const data={version:24,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,picks:selectTopDailyPicks(allPicks)};
   data.picks.forEach(p=>{if(p.strongModel)delete p.strongModel.matrix;});
   registerDailyPicks(data.picks);
   localStorage.setItem('dailyPicksV12',JSON.stringify(data));
@@ -4469,9 +5859,9 @@ async function generateDailyPicks(auto=false){
 function autoDailyOnOpen(){
   const today=madridDateKey(Date.now());
   const stored=loadStoredDailyPicks();
-  if(stored&&stored.date===today&&stored.version===19)return;
-  if(localStorage.getItem('dailyAutoAttemptV22')===today)return;
-  localStorage.setItem('dailyAutoAttemptV22',today);
+  if(stored&&stored.date===today&&stored.version>=24)return;
+  if(localStorage.getItem('dailyAutoAttemptV24')===today)return;
+  localStorage.setItem('dailyAutoAttemptV24',today);
   setTimeout(()=>generateDailyPicks(true),900);
 }
 function renderOdds(analysed,meta){
@@ -4554,6 +5944,7 @@ function showScreen(name){
   document.querySelectorAll('[data-nav]').forEach(el=>el.classList.toggle('active',el.dataset.nav===name||(name==='explorador'&&el.dataset.nav==='mas')||(name==='alarmas'&&el.dataset.nav==='mas')));
   window.scrollTo({top:0,behavior:'smooth'});
   if(name==='sistemas')setTimeout(()=>autoControlPicks(false),250);
+  if(name==='alarmas')loadAlerts(false);
 }
 function go(id){showScreen(['clasificacion','calculadora','conexiones'].includes(id)?'mas':id);}
 function setScanGroup(group){selectedScanGroup=group;document.querySelectorAll('#scanSegmented button').forEach(b=>b.classList.toggle('active',b.dataset.scan===group));}
@@ -4945,6 +6336,71 @@ async function enableNotifications(){
   if(!('Notification' in window)){alert('Este navegador no admite notificaciones');return;}
   const p=await Notification.requestPermission();alert('Notificaciones: '+p);
 }
+
+let schedulerData=null,schedulerFormDirty=false,alertPollStarted=false,alertFastTimer=null;
+function markSchedulerDirty(){schedulerFormDirty=true;}
+function fmtDateTime(value){if(!value)return '—';const d=new Date(value);return isNaN(d)?String(value):d.toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});}
+function collectSchedulerSettings(){return {enabled:document.getElementById('schedEnabled').checked,times:document.getElementById('schedTimes').value,group:document.getElementById('schedGroup').value,deepLimit:Number(document.getElementById('schedDeep').value),minProb:Number(document.getElementById('schedProb').value),minEdge:Number(document.getElementById('schedEdge').value),maxAlerts:Number(document.getElementById('schedMax').value),quotaGuard:Number(document.getElementById('schedQuota').value),onlySpain:document.getElementById('schedSpain').checked,version:24};}
+function fillSchedulerForm(settings){if(schedulerFormDirty||!settings)return;document.getElementById('schedEnabled').checked=!!settings.enabled;document.getElementById('schedTimes').value=(settings.times||[]).join(', ');document.getElementById('schedGroup').value=settings.group||'todo';document.getElementById('schedDeep').value=settings.deepLimit||10;document.getElementById('schedProb').value=settings.minProb||65;document.getElementById('schedEdge').value=settings.minEdge??3;document.getElementById('schedMax').value=settings.maxAlerts||10;document.getElementById('schedQuota').value=settings.quotaGuard||90;document.getElementById('schedSpain').checked=!!settings.onlySpain;}
+function renderScheduler(data){
+  schedulerData=data;fillSchedulerForm(data.settings);
+  const last=data.lastRun,state=document.getElementById('schedulerState');
+  if(state)state.innerHTML='<div class="scheduler-state">'
+    +'<div><span>Programador</span><b>'+(data.settings.enabled?'Activado':'Pausado')+'</b></div>'
+    +'<div><span>Próximo escaneo</span><b>'+(data.running?'En curso':fmtDateTime(data.nextRun))+'</b></div>'
+    +'<div><span>Alertas sin leer</span><b>'+data.unread+'</b></div>'
+    +'<div><span>Odds API</span><b>'+data.oddsUsage+'/'+data.oddsCap+' · est. máx. '+data.estimatedCreditsNoCache+' sin caché</b></div></div>'
+    +(data.running?'<div class="loading">'+esc(data.scanState.message||'Escaneando…')+'</div>':'')
+    +(last?'<p class="detail-note">Último: '+fmtDateTime(last.startedAt)+' · '+esc(last.trigger||'')+' · '+esc(last.status||'')+' · '+esc(last.message||'')+'</p>':'<p class="detail-note">Todavía no hay escaneos guardados.</p>')
+    +'<p class="detail-note">Telegram: '+(data.telegramConfigured?'<span class="ok">conectado</span>':'sin conectar')+' · Webhook: '+(data.webhookConfigured?'<span class="ok">conectado</span>':'sin conectar')+' · Cron externo: '+(data.cronConfigured?'<span class="ok">preparado</span>':'sin secreto')+'</p>';
+  ['alarmBadgeSide','alarmBadgeBottom'].forEach(id=>{const el=document.getElementById(id);if(el){el.hidden=!data.unread;el.textContent=data.unread>9?'9+':data.unread;}});
+  const summary=document.getElementById('alertsSummary');if(summary)summary.textContent=data.unread?data.unread+' sin leer':'Sin alertas pendientes';
+  const list=document.getElementById('alertsList');
+  if(list)list.innerHTML=(data.alerts&&data.alerts.length)?data.alerts.map(a=>'<article class="alert-card '+(a.unread?'unread':'')+'">'
+    +'<div class="alert-head"><div><div class="pick-market">'+esc(a.market||'')+' · '+esc(a.status||'')+(a.improved?' · MEJORA':'')+'</div><b>'+esc(a.match||'')+'</b><div class="pick-meta">'+fmtDateTime(a.date)+' · '+esc(a.league||'')+' · alerta '+fmtDateTime(a.createdAt)+'</div></div><span class="badge '+(a.cls==='ok'?'value':'review')+'">'+fmtSignedPct(a.calibratedEdge??a.edge)+'</span></div>'
+    +'<div class="pick-selection">'+esc(a.selection||'')+'</div>'
+    +'<div class="pick-numbers four"><div><span>Cuota</span><b>'+fmtOdds(a.price)+'</b></div><div><span>Mínima</span><b>'+fmtOdds(a.minPrice)+'</b></div><div><span>Calibrada</span><b>'+pctFmt(a.calibratedProb,1)+'</b></div><div><span>Value</span><b>'+fmtSignedPct(a.calibratedEdge)+'</b></div></div>'
+    +'<div class="pick-meta">'+esc(a.book||'')+' · referencia '+esc(a.refBook||'')+' · mercado '+pctFmt(a.fair,1)+' · modelo '+pctFmt(a.modelProb,1)+(a.reason?' · '+esc(a.reason):'')+'</div>'
+    +executionHtml(a)+'<div style="margin-top:10px">'+marketPickButton(a,'ghost')+'</div></article>').join('')
+    :'<div class="empty"><b>Sin alertas todavía</b>Cuando un escaneo encuentre calibrada y value suficientes, aparecerá aquí.</div>';
+  const runs=document.getElementById('scanRunsOut');
+  if(runs)runs.innerHTML=(data.runs&&data.runs.length)?data.runs.map(r=>'<div class="run-row"><div><b>'+fmtDateTime(r.startedAt)+' · '+esc(r.trigger||'')+'</b><div class="muted">'+esc(r.group||'')+' · '+r.leagues+' ligas · '+r.events+' partidos · '+r.checked+' a fondo · '+r.alertsNew+' nuevas · '+r.alertsSeen+' conocidas'+(r.detail&&r.detail.oddsCredits!==undefined?' · '+r.detail.oddsCredits+' créditos Odds':'')+'</div><div class="muted">'+esc(r.message||'')+'</div></div><span class="badge '+(r.status==='ok'?'value':r.status==='error'?'review':'')+'">'+esc(r.status||'')+'</span></div>').join('')
+    :'<p class="muted">Sin escaneos todavía.</p>';
+  if(alertFastTimer)clearTimeout(alertFastTimer);
+  if(data.running)alertFastTimer=setTimeout(()=>loadAlerts(true,true),5000);
+}
+async function loadAlerts(notify=false,silent=false){
+  try{
+    const data=await api('/api/alerts',{silentAuth:silent});
+    const prevMax=Number(localStorage.getItem('lastAlertIdV23')||0);
+    const maxId=Math.max(0,...(data.alerts||[]).map(a=>a.alertId||0));
+    if(notify&&prevMax){
+      const fresh=(data.alerts||[]).filter(a=>a.alertId>prevMax&&a.unread);
+      if(fresh.length&&'Notification' in window&&Notification.permission==='granted'){
+        new Notification('Value Studio: '+fresh.length+' alerta(s) nueva(s)',{body:fresh[0].match+' · '+fresh[0].selection+' @ '+Number(fresh[0].price).toFixed(2)+' · value '+fmtSignedPct(fresh[0].calibratedEdge)});
+      }
+    }
+    if(maxId)localStorage.setItem('lastAlertIdV23',String(maxId));
+    renderScheduler(data);return data;
+  }catch(e){
+    const state=document.getElementById('schedulerState');if(state)state.innerHTML='<span class="bad">'+esc(e.message)+'</span>';
+    return null;
+  }
+}
+async function saveSchedulerSettings(){
+  try{const data=await api('/api/alerts/settings',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(collectSchedulerSettings())});schedulerFormDirty=false;renderScheduler(data);alert('Programación guardada. Próximo escaneo: '+fmtDateTime(data.nextRun));}
+  catch(e){alert(e.message);}
+}
+async function runScheduledScanNow(){
+  try{const data=await api('/api/alerts/scan-now',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(collectSchedulerSettings())});renderScheduler(data);if(!data.started)alert(data.message||'Ya hay un escaneo en curso');}
+  catch(e){alert(e.message);}
+}
+async function markAlertsRead(){
+  try{renderScheduler(await api('/api/alerts/read',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({all:true})}));}
+  catch(e){alert(e.message);}
+}
+function startAlertPolling(){if(alertPollStarted)return;alertPollStarted=true;loadAlerts(false,true);setInterval(()=>loadAlerts(true,true),60000);}
+
 function checkAlarms(manual=true){
   const out=document.getElementById('alarmsOut');if(!out)return;
   const all=(lastAnalysed||[]).flatMap(item=>item.marketPicks||[]);
@@ -5004,6 +6460,7 @@ async function loadOdds(force=0){
     renderOdds(lastAnalysed,lastMeta);
   }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
 }
+let lastScanStats=null;
 async function scanOdds(group,options={}){
   const keys=SCAN_GROUPS[group]||[];
   const el=document.getElementById('odds');
@@ -5015,18 +6472,25 @@ async function scanOdds(group,options={}){
   }catch(e){active=null;}
   const todo=keys.filter(k=>k.startsWith('extra:')||!active||active.has(k));
   const skipped=keys.length-todo.length;
-  let analysed=[],errors=0,fromCache=0,fromApi=0,extraDone=false;
-  for(let i=0;i<todo.length;i++){
-    const key=todo[i], extra=key.startsWith('extra:');
-    el.innerHTML='<div class="loading">Buscando value '+(i+1)+'/'+todo.length+'<br><b>'+esc(leagueLabel(key))+'</b></div>';
-    try{
-      const res=await api(extra?('/api/extra-odds?league='+encodeURIComponent(key)):('/api/odds?league='+key));
-      if(res.source==='cache') fromCache++; else if(extra){ if(!extraDone){fromApi++; extraDone=true;} } else fromApi++;
-      analysed=analysed.concat(analyseOdds(res.data||[],leagueLabel(key),extra,key));
-    }catch(e){errors++;}
+  const analysedByIndex=new Array(todo.length).fill(null).map(()=>[]);
+  let errors=0,fromCache=0,fromApi=0,extraDone=false,completed=0,nextIndex=0;
+  async function worker(){
+    while(nextIndex<todo.length){
+      const i=nextIndex++,key=todo[i],extra=key.startsWith('extra:');
+      try{
+        const res=await api(extra?('/api/extra-odds?league='+encodeURIComponent(key)):('/api/odds?league='+key));
+        if(res.source==='cache')fromCache++;else if(extra){if(!extraDone){fromApi++;extraDone=true;}}else fromApi++;
+        analysedByIndex[i]=analyseOdds(res.data||[],leagueLabel(key),extra,key);
+      }catch(e){errors++;}
+      completed++;
+      el.innerHTML='<div class="loading">Buscando value en todas las ligas '+completed+'/'+todo.length+'<br><b>'+esc(leagueLabel(key))+'</b></div>';
+    }
   }
+  await Promise.all(Array.from({length:Math.min(6,todo.length||1)},()=>worker()));
+  const analysed=analysedByIndex.flat();
   analysed.sort((a,b)=>b.maxScore-a.maxScore);
   lastAnalysed=analysed;
+  lastScanStats={group,leagues:todo.length,skipped,errors,events:analysed.length,fromCache,fromApi};
   lastMeta=todo.length+' competiciones revisadas'+(skipped?' · '+skipped+' fuera de temporada':'')+(errors?' · '+errors+' sin datos':'');
   renderOdds(lastAnalysed,lastMeta);
   loadStatus(0);
@@ -5056,7 +6520,7 @@ document.getElementById('autoLive').addEventListener('change',e=>{
   if(timer) clearInterval(timer);
   if(e.target.checked){loadLive();timer=setInterval(loadLive,300000);}
 });
-document.getElementById('bank').value=getBank();refreshPresets();renderPicks();renderDailyPicks(loadStoredDailyPicks());showScreen('inicio');handleStatsHubReturn();loadStatus(0);autoDailyOnOpen();setTimeout(()=>autoControlPicks(false),3500);
+document.getElementById('bank').value=getBank();refreshPresets();renderPicks();renderDailyPicks(loadStoredDailyPicks());showScreen('inicio');handleStatsHubReturn();loadStatus(0);startAlertPolling();autoDailyOnOpen();setTimeout(()=>autoControlPicks(false),3500);
 </script></body></html>
 """
 
