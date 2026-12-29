@@ -393,7 +393,7 @@ async def status(request: Request, test: int = 0):
                        "test": "importador por URL match_live; puede bloquear la IP del servidor"}
     return out
 
-# --- OddsDirect (Bet365 .com) V38: todos los mercados, sin 1X2 ---
+# --- OddsDirect (Bet365 .com) V39: todos los mercados, sin 1X2, listado visible ---
 # Alimenta picks diarios y alertas. La cuota se confirma siempre en bet365.es.
 _ODDSDIRECT_BASE = "https://oddsdirect.dev/api"
 
@@ -633,13 +633,13 @@ async def oddsdirect_sample(request: Request, force: int = 0):
                 "elapsedSeconds": round(time.time() - started, 1),
                 "usage": usage_count("oddsDirect"), "cap": CAPS["oddsDirect"],
                 "remainingReal": quota.get("remaining"),
-                "note": "V38: todos los mercados OddsDirect alimentan picks diarios y alertas, sin 1X2. Confirma siempre la cuota exacta en bet365.es."}
+                "note": "V39: todos los mercados OddsDirect alimentan picks diarios y alertas, sin 1X2. El listado de mercados revisados se ve en Inicio y Prepartido. Confirma siempre la cuota exacta en bet365.es."}
     except HTTPException as e:
         return {"configured": True, "error": e.detail, "steps": steps,
                 "usage": usage_count("oddsDirect"), "cap": CAPS["oddsDirect"]}
 
 
-# --- V38: OddsDirect todos los mercados -> picks diarios/alertas (sin 1X2) ---
+# --- V39: OddsDirect todos los mercados -> picks diarios/alertas (sin 1X2) ---
 _OD_MARKET_LABELS = {
     "both_teams_to_score": "Ambos marcan", "both_teams_cards": "Ambos equipos tarjeta",
     "double_chance": "Doble oportunidad", "draw_no_bet": "Empate no válido",
@@ -740,6 +740,11 @@ def _od_selection_kind(row):
         return "exact"
     return "other"
 
+def _od_is_1x2(row):
+    key = str(row.get("market_key") or "").lower()
+    label_norm = _od_norm_text(row.get("market"))
+    return key in {"match_result", "1x2", "moneyline", "match_winner"} or label_norm in {"match result", "1x2", "full time result"}
+
 def _od_group_rows(rows):
     groups = {}
     no_line_keys = {"double_chance", "draw_no_bet", "handicap_2way", "handicap_result",
@@ -750,7 +755,7 @@ def _od_group_rows(rows):
         key = str(row.get("market_key") or "").lower()
         label_norm = _od_norm_text(row.get("market"))
         # Regla del usuario: el 1X2 queda fuera siempre.
-        if key in {"match_result", "1x2", "moneyline", "match_winner"} or label_norm in {"match result", "1x2", "full time result"}:
+        if _od_is_1x2(row):
             continue
         kind = _od_selection_kind(row)
         line_key = None if key in no_line_keys else row.get("line")
@@ -1032,7 +1037,7 @@ def _od_analyse_fixture(fixture, rows, ctx):
     league = _od_name(comp)
     slug = str(comp.get("slug") or "").lower() if isinstance(comp, dict) else ""
     kickoff = _parse_dt(fixture.get("kickoff"))
-    picks, modelled_groups, modelled_keys = [], 0, set()
+    picks, modelled_groups, modelled_keys, modelled_by_key = [], 0, set(), {}
     now_ms = int(time.time() * 1000)
     for _group_key, items in _od_group_rows(rows):
         if not items:
@@ -1091,7 +1096,9 @@ def _od_analyse_fixture(fixture, rows, ctx):
         if overround < 0.98 or overround > 1.35:
             continue
         modelled_groups += 1
-        modelled_keys.add(str(items[0].get("market_key") or items[0].get("market") or ""))
+        modelled_key = str(items[0].get("market_key") or items[0].get("market") or "")
+        modelled_keys.add(modelled_key)
+        modelled_by_key[modelled_key] = modelled_by_key.get(modelled_key, 0) + 1
         for index, (row, model_prob, lam) in enumerate(selections):
             fair = (1 / row["odds"]) / overround
             quality = ctx.get("quality", 0.5)
@@ -1153,7 +1160,7 @@ def _od_analyse_fixture(fixture, rows, ctx):
                                    "effective": row["odds"], "updated": now_ms}],
             })
     picks.sort(key=lambda p: p.get("score") or 0, reverse=True)
-    return picks, {"modelledGroups": modelled_groups, "modelledMarketKeys": sorted(modelled_keys)}
+    return picks, {"modelledGroups": modelled_groups, "modelledMarketKeys": sorted(modelled_keys), "modelledGroupsByKey": modelled_by_key}
 
 def _od_player_candidates(rows, limit=4):
     out, seen = [], set()
@@ -1240,7 +1247,8 @@ async def _oddsdirect_daily_picks(force=0, limit=6):
                 chosen.append(item)
             if len(chosen) >= limit:
                 break
-    all_picks, checked, selections_seen, markets_seen, modelled_groups = [], 0, 0, set(), 0
+    all_picks, checked, selections_seen, selections_seen_total, modelled_groups = [], 0, 0, 0, 0
+    markets_reviewed, markets_by_fixture = {}, []
     fixture_errors = []
     for _kickoff, slug, fixture in chosen:
         fid = str(fixture.get("fixture_id") or fixture.get("id") or "")
@@ -1255,8 +1263,25 @@ async def _oddsdirect_daily_picks(force=0, limit=6):
             fixture_errors.append(str(e.detail)[:180])
             continue
         rows = _od_clean_rows(_od_rows(odds_env))
-        selections_seen += len(rows)
-        markets_seen.update(str(r.get("market_key") or r.get("market") or "") for r in rows)
+        selections_seen_total += len(rows)
+        selections_seen += sum(1 for r in rows if not _od_is_1x2(r))
+        fixture_markets = {}
+        for row in rows:
+            market_key = str(row.get("market_key") or row.get("market") or "")
+            if not market_key:
+                continue
+            excluded = _od_is_1x2(row)
+            label = "1X2" if excluded else _od_market_label(row)
+            aggregate = markets_reviewed.setdefault(market_key, {
+                "key": market_key, "label": label, "selections": 0,
+                "fixtureIds": set(), "modelledFixtureIds": set(),
+                "modelledGroups": 0, "candidatePicks": 0, "excluded": excluded})
+            aggregate["selections"] += 1
+            aggregate["fixtureIds"].add(fid)
+            fixture_item = fixture_markets.setdefault(market_key, {
+                "key": market_key, "label": label, "selections": 0,
+                "modelledGroups": 0, "candidatePicks": 0, "excluded": excluded})
+            fixture_item["selections"] += 1
         league_label = _od_name(fixture.get("competition")) or slug
         try:
             home_stats = await statshub_team_stats(home, "home", league_label)
@@ -1278,12 +1303,44 @@ async def _oddsdirect_daily_picks(force=0, limit=6):
         picks, info = _od_analyse_fixture(fixture, rows, ctx)
         all_picks.extend(picks)
         modelled_groups += info.get("modelledGroups") or 0
+        for market_key, groups in (info.get("modelledGroupsByKey") or {}).items():
+            if market_key in markets_reviewed:
+                markets_reviewed[market_key]["modelledGroups"] += groups
+                markets_reviewed[market_key]["modelledFixtureIds"].add(fid)
+            if market_key in fixture_markets:
+                fixture_markets[market_key]["modelledGroups"] += groups
+        for pick in picks:
+            market_key = str(pick.get("marketKey") or "")
+            if market_key in markets_reviewed:
+                markets_reviewed[market_key]["candidatePicks"] += 1
+            if market_key in fixture_markets:
+                fixture_markets[market_key]["candidatePicks"] += 1
+        fixture_market_list = sorted(
+            fixture_markets.values(),
+            key=lambda x: (x["excluded"], -(x["modelledGroups"] or 0), -(x["selections"] or 0), x["label"]))
+        markets_by_fixture.append({
+            "fixtureId": fid, "match": home + " - " + away, "league": league_label,
+            "kickoff": fixture.get("kickoff") or "",
+            "selections": sum(1 for r in rows if not _od_is_1x2(r)),
+            "selectionsTotal": len(rows), "markets": fixture_market_list})
         checked += 1
     all_picks.sort(key=lambda p: p.get("score") or 0, reverse=True)
+    markets_reviewed_list = []
+    for item in markets_reviewed.values():
+        markets_reviewed_list.append({
+            "key": item["key"], "label": item["label"], "selections": item["selections"],
+            "fixtures": len(item["fixtureIds"]), "modelledFixtures": len(item["modelledFixtureIds"]),
+            "modelledGroups": item["modelledGroups"], "candidatePicks": item["candidatePicks"],
+            "excluded": item["excluded"]})
+    markets_reviewed_list.sort(key=lambda x: (x["excluded"], -(x["modelledGroups"] or 0),
+                                              -(x["selections"] or 0), x["label"]))
     quota = _quota_real("oddsDirect")
     return {"configured": True, "picks": all_picks[:80], "fixturesChecked": checked,
             "fixturesSeen": len(upcoming), "selectionsSeen": selections_seen,
-            "marketKeysSeen": len([x for x in markets_seen if x]),
+            "selectionsSeenTotal": selections_seen_total,
+            "marketKeysSeen": sum(1 for x in markets_reviewed_list if not x["excluded"]),
+            "marketsReviewed": markets_reviewed_list,
+            "marketsByFixture": markets_by_fixture,
             "modelledGroups": modelled_groups, "errors": fixture_errors[:3],
             "usage": usage_count("oddsDirect"), "cap": CAPS["oddsDirect"],
             "remainingReal": quota.get("remaining"),
@@ -6774,6 +6831,7 @@ async def _run_scheduled_scan(trigger="manual", slot_key=None, settings_override
                     detail["oddsDirectFixtures"] = od.get("fixturesChecked")
                     detail["oddsDirectMarkets"] = od.get("marketKeysSeen")
                     detail["oddsDirectSelections"] = od.get("selectionsSeen")
+                    detail["oddsDirectMarketKeys"] = [x.get("key") for x in od.get("marketsReviewed") or [] if not x.get("excluded")]
                     detail["oddsDirectRemaining"] = od.get("remainingReal")
                 except Exception:
                     detail["oddsDirectError"] = True
@@ -8268,7 +8326,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 .bp-strip{display:flex;flex-wrap:wrap;gap:7px;margin-top:9px}
 .bp-strip span{background:#0b1930;border:1px solid #22385e;border-radius:999px;padding:6px 10px;font-size:13px}
 </style></head><body>
-<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Futuros · Directo · Sistemas</span></div></div><div class="version">Versión 38</div></header>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Futuros · Directo · Sistemas</span></div></div><div class="version">Versión 39</div></header>
 <nav class="side-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
@@ -8563,7 +8621,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
 <div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100" onchange="setBank(this.value)"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
 <div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas con partidos en 36 h (preflight gratuito) y el radar OddsPapi Bet365.es vs Pinnacle. 2. Elige 8 candidatos mezclando principales y resto de ligas, comprueba mínimo 4 a fondo y, si no salen 3 picks con probabilidad calibrada del 65% o más, sigue hasta 8. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula modelo propio por mercado con forma ponderada, xG real en ligas top cuando responde o xG estimado por tiros, estadísticas StatsHub MCP de goles, córners, tarjetas, tiros y faltas si está conectado (web pública de respaldo), alineaciones previstas StatsHub y confirmadas Sofascore/API-Football, bajas/dudosos y árbitro con histórico si existe. 5. Mezcla mercado y modelo en una probabilidad calibrada y ordena solo picks sin 1X2 con calibrada ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Escaneos programados V29</b><div class="muted">En Alarmas puedes fijar horas. El servidor revisa ligas con partidos en 36 h sin pagar las vacías, comprueba 6 candidatos con los 5 mercados, suma el radar OddsPapi gratis y guarda alertas nuevas sin repetir la misma. Ritmo mensual para no quemar Odds API. Si Render gratuito duerme, recupera el escaneo al despertar dentro de 3 h.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
-<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 38 integra OddsDirect en picks diarios y alertas: recorre todos los mercados que devuelva Bet365.com, sin 1X2, los modela con StatsHub de equipo y jugador, descuenta el margen completo y exige calibrada ≥65%, mercado ≥58%, value ≥3% y cuota 1,10-2,10. La cuota se confirma en bet365.es. La V37 integra futuros de temporada Odds-API.io: todos los mercados season que devuelva la API, equipos y jugadores, consenso sin margen, mejor cuota española, guardado en seguimiento y liquidación por resultados. Sobre la V36 con la suite tipo BetPractice (perfiles, cuota real, PPP, rachas, explorador Market Analysis/NextGoal/Head2Head, backtesting, comunidad y alarmas generales) sobre la V35. Prueba OddsDirect por pasos con peticiones ligeras, timeout largo y diagnóstico del paso que falla. OddsDirect en modo prueba para contrastar cuotas Bet365 .com contra bet365.es antes de usarlas en picks. Cobertura real: escáner con todas las ligas activas que devuelva la API y partidos en 48 h, radar OddsPapi con relleno de catálogo hasta 9 ligas, conteo honesto de errores y extra desactivadas, StatsHub con guardado permanente cifrado, FootballOdds demo desactivado y ritmo mensual de créditos. Calculadora en directo con histórico de equipos, rangos de probabilidad y fiabilidad según el contexto. Scoremer como fuente de directo por enlace del partido para rellenar minuto, marcador, córners, tarjetas, rojas y tiros a puerta. Calculadora en directo con minuto, marcador, córners y tarjetas. Picks del día y alertas revisando todas las ligas activas. StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
+<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 39 pinta en Inicio y Prepartido el listado real de mercados OddsDirect revisados en los partidos de los picks diarios: agregado por mercado y detalle por partido, con selecciones, estado modelado o revisado sin modelo completo y 1X2 marcado como excluido. La V38 integra OddsDirect en picks diarios y alertas: recorre todos los mercados que devuelva Bet365.com, sin 1X2, los modela con StatsHub de equipo y jugador, descuenta el margen completo y exige calibrada ≥65%, mercado ≥58%, value ≥3% y cuota 1,10-2,10. La cuota se confirma en bet365.es. La V37 integra futuros de temporada Odds-API.io: todos los mercados season que devuelva la API, equipos y jugadores, consenso sin margen, mejor cuota española, guardado en seguimiento y liquidación por resultados. Sobre la V36 con la suite tipo BetPractice (perfiles, cuota real, PPP, rachas, explorador Market Analysis/NextGoal/Head2Head, backtesting, comunidad y alarmas generales) sobre la V35. Prueba OddsDirect por pasos con peticiones ligeras, timeout largo y diagnóstico del paso que falla. OddsDirect en modo prueba para contrastar cuotas Bet365 .com contra bet365.es antes de usarlas en picks. Cobertura real: escáner con todas las ligas activas que devuelva la API y partidos en 48 h, radar OddsPapi con relleno de catálogo hasta 9 ligas, conteo honesto de errores y extra desactivadas, StatsHub con guardado permanente cifrado, FootballOdds demo desactivado y ritmo mensual de créditos. Calculadora en directo con histórico de equipos, rangos de probabilidad y fiabilidad según el contexto. Scoremer como fuente de directo por enlace del partido para rellenar minuto, marcador, córners, tarjetas, rojas y tiros a puerta. Calculadora en directo con minuto, marcador, córners y tarjetas. Picks del día y alertas revisando todas las ligas activas. StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
 </section>
 </main>
 <nav class="bottom-nav">
@@ -8660,7 +8718,7 @@ async function loadStatus(test=0){
         return '<div class="line-detail"><b>StatsHub MCP</b><div>'+state+' · uso '+v.usage+'/'+v.cap+refresh+tools+(v.test?' · prueba: '+esc(v.test):'')+'</div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">'+button+'</div><div class="muted">Sin API key: OAuth una vez y el servidor renueva el token solo.</div></div>';
       }
       if(k==='oddsDirect'){
-        return '<div class="line-detail"><b>OddsDirect Bet365 .com</b><div>'+(v.configured?'<span class="ok">configurada</span>':'<span class="bad">sin clave</span>')+' · uso local '+v.usage+'/'+v.cap+(v.remainingReal!==null&&v.remainingReal!==undefined?' · <b>restantes reales '+v.remainingReal+'</b>':'')+(v.test?' · prueba: '+esc(v.test):'')+'</div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"><button class="ghost" id="oddsDirectBtn" onclick="loadOddsDirectSample()">Probar OddsDirect</button></div><div class="muted">Modo prueba V35: enseña cuotas para comparar con bet365.es. Todavía no alimenta picks. Clave en Render: ODDS_DIRECT_KEY.</div><div id="oddsDirectSample" style="margin-top:8px;overflow-wrap:anywhere"></div></div>';
+        return '<div class="line-detail"><b>OddsDirect Bet365 .com</b><div>'+(v.configured?'<span class="ok">configurada</span>':'<span class="bad">sin clave</span>')+' · uso local '+v.usage+'/'+v.cap+(v.remainingReal!==null&&v.remainingReal!==undefined?' · <b>restantes reales '+v.remainingReal+'</b>':'')+(v.test?' · prueba: '+esc(v.test):'')+'</div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"><button class="ghost" id="oddsDirectBtn" onclick="loadOddsDirectSample()">Probar OddsDirect</button></div><div class="muted">V39: alimenta picks diarios y alertas con todos los mercados modelables, sin 1X2. Este botón enseña una muestra y el listado bruto por partido. Confirma la cuota en bet365.es. Clave en Render: ODDS_DIRECT_KEY.</div><div id="oddsDirectSample" style="margin-top:8px;overflow-wrap:anywhere"></div></div>';
       }
       if(k==='scoremer'){
         return '<div class="line-detail"><b>Scoremer directo</b><div><span class="ok">sin clave</span> · importador por URL match_live en Directo</div><div class="muted">No hay API pública: pega el enlace del partido y rellena la calculadora. Puede bloquear la IP del servidor; en ese caso abre Scoremer y copia los números.</div></div>';
@@ -10005,6 +10063,38 @@ function dailyPickCard(p,rank){
       :'<button class="ghost" onclick="loadProviderRadar(true);showScreen(\'prepartido\')">Refrescar radar</button>')
     +'</div></article>';
 }
+
+function oddsDirectMarketStatus(x){
+  if(x.excluded)return 'Excluido · no entra en picks';
+  if((x.modelledGroups||0)>0)return 'Modelado con StatsHub';
+  return 'Revisado · sin modelo completo';
+}
+function oddsDirectMarketsHtml(od){
+  const markets=(od&&od.marketsReviewed)||[];
+  if(!markets.length)return '';
+  const active=markets.filter(x=>!x.excluded);
+  const modelled=active.filter(x=>(x.modelledGroups||0)>0).length;
+  const rows=markets.map(x=>'<div class="line-detail" style="margin:6px 0;padding:8px 10px">'
+    +'<b>'+esc(x.label||x.key)+'</b> <span class="muted" style="font-size:11px">'+esc(x.key)+'</span>'
+    +'<div class="muted">'+esc(x.selections||0)+' selecciones · '+esc(x.fixtures||0)+' partido(s) · '+esc(oddsDirectMarketStatus(x))
+    +((x.modelledGroups||0)>0?' · '+esc(x.modelledGroups)+' grupo(s) completo(s)':'')
+    +((x.candidatePicks||0)>0?' · <b>'+esc(x.candidatePicks)+' candidato(s)</b>':'')
+    +'</div></div>').join('');
+  const byFixture=((od&&od.marketsByFixture)||[]).map(f=>{
+    const when=f.kickoff?new Date(f.kickoff).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+    const list=(f.markets||[]).map(x=>esc(x.label||x.key)+' ('+esc(x.key)+'): '+esc(x.selections||0)+' · '+esc(oddsDirectMarketStatus(x))
+      +((x.candidatePicks||0)>0?' · '+esc(x.candidatePicks)+' candidato(s)':'')).join('<br>');
+    return '<details style="margin-top:8px"><summary><b>'+esc(f.match)+'</b> · '+esc(f.league||'')+(when?' · '+esc(when):'')
+      +' · '+esc((f.markets||[]).filter(x=>!x.excluded).length)+' mercados · '+esc(f.selections||0)+' selecciones sin 1X2</summary>'
+      +'<div class="muted" style="font-size:12px;line-height:1.55;margin-top:6px;overflow-wrap:anywhere">'+list+'</div></details>';
+  }).join('');
+  return '<details class="line-detail" style="margin:10px 0"><summary><b>Mercados OddsDirect revisados</b> · '
+    +esc(active.length)+' tipos · '+esc(modelled)+' modelados · '+esc(od.fixturesChecked||0)+' partidos · sin 1X2 en picks</summary>'
+    +'<p class="detail-note">Listado real de los partidos usados para los picks diarios. “Modelado” significa que hubo mercado completo y datos StatsHub para calcular probabilidad. “Revisado · sin modelo completo” significa que la API lo devolvió, pero faltó la otra parte del mercado, datos de equipo/jugador o el margen era demasiado alto.</p>'
+    +rows
+    +(byFixture?'<h4 style="margin:14px 0 4px">Por partido</h4>'+byFixture:'')
+    +'</details>';
+}
 function renderDailyPicks(data){
   lastDailyData=data||null;
   const today=madridDateKey(Date.now());
@@ -10019,6 +10109,7 @@ function renderDailyPicks(data){
   const odNote=data&&data.provider&&data.provider.oddsDirect
     ? ' · OddsDirect '+(data.provider.oddsDirect.fixturesChecked||0)+' partidos · '+(data.provider.oddsDirect.marketKeysSeen||0)+' tipos de mercado · '+(data.provider.oddsDirect.selectionsSeen||0)+' selecciones, sin 1X2'
     : '';
+  const odMarketsHtml=oddsDirectMarketsHtml(data&&data.provider?data.provider.oddsDirect:null);
   const scan=data&&data.scanStats;
   const lowCoverage=generatedToday&&!checked&&(!(data&&data.scannedEvents)||(scan&&!scan.coverageOk));
   const quotaOut=!!(scan&&(scan.quotaExhausted||scan.remainingReal===0));
@@ -10035,9 +10126,9 @@ function renderDailyPicks(data){
       +(generatedToday
         ? '<div class="empty"><b>'+(quotaOut?'Sin créditos de cuotas':lowCoverage?'Sin cobertura suficiente':'Hoy no se apuesta')+'</b>'+(quotaOut?'The Odds API está a 0 créditos, así que el escáner de mercados está parado. El radar gratuito sigue mirando Bet365.es contra Pinnacle'+providerNote+'. Si sale algo que pase filtro, aparecerá aquí.':lowCoverage?'No ha aparecido ningún partido revisable en las próximas 48 h'+providerNote+'. No es lo mismo que no haya value: sin cobertura no se apuesta, pero tampoco se puede decir que el filtro haya mirado todo.':'Ningún pick pasa el filtro completo tras revisar '+checked+' partidos a fondo'+providerNote+odNote+'. Forzar 3 picks sería inventar value.')+partialNote+(generatedTime?'<br><br>Última revisión: '+generatedTime:'')+'</div>'
         : '<div class="empty"><b>Se lanzan solos al abrir</b>Si hoy todavía no están hechos, la app los prepara automáticamente. También puedes lanzarlos ahora.</div>')
-      +watchHtml+'</div>'
+      +odMarketsHtml+watchHtml+'</div>'
     : '<div class="daily-panel"><div class="daily-head"><div><h2>'+(data.date===today?'Picks que pasan filtro · máx 3':'Últimos picks que pasaron filtro')+'</h2><p>Sin 1X2 · '+checked+' partidos a fondo'+providerNote+odNote+(generatedTime?' · '+generatedTime:'')+'</p></div><button class="ghost" onclick="generateDailyPicks()">Actualizar</button></div>'
-      +dailyBankRow()+'<div class="daily-grid">'+picks.map((p,i)=>dailyPickCard(p,i+1)).join('')+'</div>'
+      +dailyBankRow()+odMarketsHtml+'<div class="daily-grid">'+picks.map((p,i)=>dailyPickCard(p,i+1)).join('')+'</div>'
       +(picks.length<3?'<p class="warn">Solo '+picks.length+' pick(s) pasan el filtro. No completo hasta 3 con picks flojos.</p>':'')
       +watchHtml
       +'<p class="detail-note">Filtro duro: calibrada 65-92%, mercado ≥58%, value calibrado 3-12%, cuota 1,10-2,10 vista hace ≤90 min en casa española o Betfair. Aun así, confirma la cuota exacta antes de entrar.</p></div>';
@@ -10051,7 +10142,7 @@ function renderDailyLoading(text){
 function loadStoredDailyPicks(){
   try{
     const data=JSON.parse(localStorage.getItem('dailyPicksV12')||'null');
-    return data&&data.version>=38?data:null;
+    return data&&data.version>=39?data:null;
   }catch(e){return null;}
 }
 
@@ -10072,6 +10163,7 @@ async function fetchExternalDailyPicks(target){
       oddsDirect:od&&od.data?{fixturesChecked:od.data.fixturesChecked||0,fixturesSeen:od.data.fixturesSeen||0,
         selectionsSeen:od.data.selectionsSeen||0,marketKeysSeen:od.data.marketKeysSeen||0,
         modelledGroups:od.data.modelledGroups||0,remainingReal:od.data.remainingReal??null,
+        marketsReviewed:od.data.marketsReviewed||[],marketsByFixture:od.data.marketsByFixture||[],
         message:od.data.message||''}:null};
   }
   [rv,re].forEach(r=>{((r&&r.data&&r.data.picks)||[]).forEach(p=>{
@@ -10097,7 +10189,7 @@ async function generateDailyPicks(auto=false){
     const radarPicks=[];
     const providerInfo=await fetchExternalDailyPicks(radarPicks);
     const topPicks=selectTopDailyPicks(radarPicks);
-    const data={version:38,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:(providerInfo&&providerInfo.oddsDirect?providerInfo.oddsDirect.fixturesChecked||0:0),scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(radarPicks,topPicks)};
+    const data={version:39,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:(providerInfo&&providerInfo.oddsDirect?providerInfo.oddsDirect.fixturesChecked||0:0),scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(radarPicks,topPicks)};
     registerDailyPicks(data.picks);
     localStorage.setItem('dailyPicksV12',JSON.stringify(data));renderDailyPicks(data);return;
   }
@@ -10119,7 +10211,7 @@ async function generateDailyPicks(auto=false){
   }
   lastMeta='Picks que pasan filtro · sin 1X2 · calibrada ≥65% · '+checked+' partidos a fondo';
   renderOdds(lastAnalysed,lastMeta);
-  const topPicks=selectTopDailyPicks(allPicks);const data={version:38,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:checked+(providerInfo&&providerInfo.oddsDirect?providerInfo.oddsDirect.fixturesChecked||0:0),scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(allPicks,topPicks)};
+  const topPicks=selectTopDailyPicks(allPicks);const data={version:39,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:checked+(providerInfo&&providerInfo.oddsDirect?providerInfo.oddsDirect.fixturesChecked||0:0),scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(allPicks,topPicks)};
   [...data.picks,...(data.watch||[])].forEach(p=>{if(p.strongModel)delete p.strongModel.matrix;});
   registerDailyPicks(data.picks);
   localStorage.setItem('dailyPicksV12',JSON.stringify(data));
@@ -10132,9 +10224,9 @@ async function generateDailyPicks(auto=false){
 function autoDailyOnOpen(){
   const today=madridDateKey(Date.now());
   const stored=loadStoredDailyPicks();
-  if(stored&&stored.date===today&&stored.version>=38)return;
-  if(localStorage.getItem('dailyAutoAttemptV38')===today)return;
-  localStorage.setItem('dailyAutoAttemptV38',today);
+  if(stored&&stored.date===today&&stored.version>=39)return;
+  if(localStorage.getItem('dailyAutoAttemptV39')===today)return;
+  localStorage.setItem('dailyAutoAttemptV39',today);
   setTimeout(()=>generateDailyPicks(true),900);
 }
 function renderOdds(analysed,meta){
