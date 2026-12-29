@@ -29,6 +29,7 @@ KEYS = {
     "oddsPapi": os.getenv("ODDSPAPI_KEY", ""),
     "sportmonks": os.getenv("SPORTMONKS_TOKEN", ""),
     "footballOdds": os.getenv("FOOTBALL_ODDS_API_KEY", "demo"),
+    "oddsDirect": os.getenv("ODDS_DIRECT_KEY", "") or os.getenv("ODDSDIRECT_KEY", ""),
 }
 # Topes locales prudentes para planes gratuitos; si pagas un plan, sube el tope
 # con variables de entorno sin tocar código (ej. CAP_ODDS_API=20000).
@@ -40,8 +41,8 @@ def _cap_env(name, default):
 CAPS = {"apiFootball": _cap_env("CAP_API_FOOTBALL", 90), "oddsApi": _cap_env("CAP_ODDS_API", 450),
         "footballData": _cap_env("CAP_FOOTBALL_DATA", 500), "oddsPapi": _cap_env("CAP_ODDSPAPI", 240),
         "sportmonks": _cap_env("CAP_SPORTMONKS", 500), "footballOdds": _cap_env("CAP_FOOTBALL_ODDS", 400),
-        "statshubMcp": _cap_env("CAP_STATSHUB", 280)}
-MONTHLY = {"oddsApi", "oddsPapi"}
+        "statshubMcp": _cap_env("CAP_STATSHUB", 280), "oddsDirect": _cap_env("CAP_ODDS_DIRECT", 45000)}
+MONTHLY = {"oddsApi", "oddsPapi", "oddsDirect"}
 LEAGUES = {
     'soccer_spain_la_liga': 'LaLiga',
     'soccer_spain_segunda_division': 'Segunda',
@@ -204,7 +205,7 @@ def require_auth(request):
 
 def _store_quota(provider, headers):
     try:
-        remaining = headers.get("x-requests-remaining")
+        remaining = headers.get("x-requests-remaining") or headers.get("x-ratelimit-remaining")
         used = headers.get("x-requests-used")
         if remaining is None and used is None:
             return
@@ -292,7 +293,7 @@ def normalize_football_data(data, notice=""):
 
 @app.get("/health")
 def health():
-    return {"ok": True, "version": 32, "scanRunning": bool(_SCAN_STATE.get("running"))}
+    return {"ok": True, "version": 33, "scanRunning": bool(_SCAN_STATE.get("running"))}
 
 @app.get("/api/status")
 async def status(request: Request, test: int = 0):
@@ -305,6 +306,7 @@ async def status(request: Request, test: int = 0):
         "oddsPapi": ("https://api.oddspapi.io/v4/sports", {}, {"apiKey": KEYS["oddsPapi"]}, 1),
         "sportmonks": ("https://api.sportmonks.com/v3/football/leagues", {}, {"api_token": KEYS["sportmonks"]}, 1),
         "footballOdds": ("https://footballoddsapi.com/v1/leagues", {"X-Api-Key": KEYS["footballOdds"]}, {}, 1),
+        "oddsDirect": ("https://oddsdirect.dev/api/football/competitions", {"X-API-Key": KEYS["oddsDirect"]}, {}, 1),
     }
     for provider in KEYS:
         item = {"configured": bool(KEYS[provider]), "usage": usage_count(provider), "cap": CAPS[provider], "period": period_for(provider),
@@ -336,6 +338,184 @@ async def status(request: Request, test: int = 0):
     out["scoremer"] = {"configured": True, "usage": 0, "cap": 0, "period": "sin clave",
                        "test": "importador por URL match_live; puede bloquear la IP del servidor"}
     return out
+
+# --- OddsDirect (Bet365 .com) en modo prueba V33 ---
+# No alimenta picks todavia: primero se contrasta contra bet365.es.
+_ODDSDIRECT_BASE = "https://oddsdirect.dev/api"
+
+def _oddsdirect_headers():
+    return {"X-API-Key": KEYS.get("oddsDirect", "")}
+
+async def _oddsdirect_get(path, params, cache_key, ttl, force=0):
+    hit = await cached_fetch(cache_key, ttl, force, "oddsDirect",
+                             _ODDSDIRECT_BASE + path, _oddsdirect_headers(), params, cost=1)
+    return hit.get("data") or {}
+
+def _od_rows(envelope):
+    data = (envelope or {}).get("data")
+    return data if isinstance(data, list) else []
+
+def _od_name(value):
+    if isinstance(value, dict):
+        return str(value.get("name") or "")
+    return str(value or "")
+
+def _od_clean_rows(rows):
+    out = []
+    for r in rows or []:
+        if not isinstance(r, dict) or r.get("suspended"):
+            continue
+        if str(r.get("period") or "ft").lower() not in ("ft", "", "full_time", "match"):
+            continue
+        odds = _num(r.get("odds"))
+        if not odds or odds <= 1.01:
+            continue
+        out.append({"market_key": str(r.get("market_key") or ""), "market": str(r.get("market") or ""),
+                    "name": str(r.get("name") or ""), "line": _num(r.get("line")),
+                    "odds": odds, "team": r.get("team"), "player": r.get("player")})
+    return out
+
+def _od_pick(rows, keys=None, contains=None, line=None):
+    out = []
+    for r in rows:
+        if r.get("player"):
+            continue
+        key = r["market_key"].lower(); market = r["market"].lower()
+        if keys and key not in keys:
+            continue
+        if contains and not any(c in key or c in market for c in contains):
+            continue
+        if line is not None and (r["line"] is None or abs(r["line"] - line) > 0.001):
+            continue
+        out.append(r)
+    return out
+
+def _od_pair(rows, contains, target_line, exclude=()):
+    groups = {}
+    for r in rows:
+        if r.get("player") or r.get("team"):
+            continue
+        text = (r["market_key"] + " " + r["market"]).lower()
+        if not any(c in text for c in contains):
+            continue
+        if any(x in text for x in exclude):
+            continue
+        if r["line"] is None:
+            continue
+        groups.setdefault((r["market"], r["line"]), []).append(r)
+    best = None
+    for (market, line), sel in groups.items():
+        names = " ".join(x["name"].lower() for x in sel)
+        has_over = ("over" in names or "más" in names or "mas de" in names)
+        has_under = ("under" in names or "menos" in names)
+        if not (has_over and has_under):
+            continue
+        score = abs(line - target_line) + (0.25 if "asian" in market.lower() else 0)
+        if best is None or score < best[0]:
+            ordered = sorted(sel, key=lambda x: 0 if ("over" in x["name"].lower() or "más" in x["name"].lower()) else 1)
+            best = (score, {"market": market, "line": line,
+                            "selections": [{"name": x["name"], "odds": x["odds"]} for x in ordered[:2]]})
+    return best[1] if best else None
+
+def _od_simple(sel):
+    return [{"name": x["name"], "line": x["line"], "odds": x["odds"]} for x in sel]
+
+@app.get("/api/oddsdirect/sample")
+async def oddsdirect_sample(request: Request, force: int = 0):
+    require_auth(request)
+    if not KEYS.get("oddsDirect"):
+        return {"configured": False,
+                "message": "Falta ODDS_DIRECT_KEY en Render. Crea la cuenta gratis en oddsdirect.dev, crea una API key y ponla como variable ODDS_DIRECT_KEY. No la mandes por chat."}
+    try:
+        env = await _oddsdirect_get("/football/fixtures", {"limit": 500, "strict": 1},
+                                    "oddsdirect:fixtures:v33", 20 * 60, force)
+        fixtures = _od_rows(env)
+        meta = env.get("meta") or {}
+        now = datetime.datetime.now(datetime.timezone.utc)
+        upcoming = []
+        for f in fixtures:
+            if not isinstance(f, dict):
+                continue
+            kickoff = _parse_dt(f.get("kickoff"))
+            if not kickoff:
+                continue
+            hours = (kickoff - now).total_seconds() / 3600.0
+            if hours < 0.3 or hours > 72:
+                continue
+            comp = f.get("competition") or {}
+            slug = str(comp.get("slug") or "").lower() if isinstance(comp, dict) else ""
+            upcoming.append((kickoff, slug, f))
+        preferred = ["la-liga", "primera-division", "premier-league", "champions-league",
+                     "segunda-division", "serie-a", "bundesliga", "ligue-1", "eredivisie",
+                     "primeira", "championship", "europa-league", "liga-portugal"]
+        def rank(item):
+            kickoff, slug, _f = item
+            pref = next((i for i, p in enumerate(preferred) if p in slug), 99)
+            return (0 if pref < 99 else 1, pref, kickoff)
+        upcoming.sort(key=rank)
+        chosen, seen_comp = [], set()
+        for kickoff, slug, f in upcoming:
+            if slug and slug in seen_comp and len(chosen) < 3:
+                continue
+            chosen.append((kickoff, slug, f)); seen_comp.add(slug)
+            if len(chosen) >= 3:
+                break
+        if len(chosen) < 3:
+            for item in upcoming:
+                if item not in chosen:
+                    chosen.append(item)
+                if len(chosen) >= 3:
+                    break
+        samples = []
+        for kickoff, slug, f in chosen:
+            fid = str(f.get("fixture_id") or f.get("id") or "")
+            if not fid:
+                continue
+            odds_env = await _oddsdirect_get("/football/fixtures/" + quote(fid) + "/odds",
+                                             {"available": 1},
+                                             "oddsdirect:odds:v33:" + fid, 10 * 60, force)
+            rows = _od_clean_rows(_od_rows(odds_env))
+            key_counts = {}
+            for r in rows:
+                k = r["market_key"] or r["market"]
+                key_counts[k] = key_counts.get(k, 0) + 1
+            market_keys = [k + ":" + str(n) for k, n in
+                           sorted(key_counts.items(), key=lambda kv: -kv[1])[:40]]
+            result = _od_pick(rows, keys={"match_result"})
+            goals = _od_pick(rows, keys={"over_under"}, line=2.5)
+            if not goals:
+                goals = [r for r in _od_pick(rows, contains=["over_under", "total goals", "goals over"],
+                                             line=2.5) if not r.get("team")]
+            btts = _od_pick(rows, keys={"both_teams_to_score"})
+            if not btts:
+                btts = _od_pick(rows, contains=["both_teams", "both teams"])
+            samples.append({
+                "fixtureId": fid,
+                "match": _od_name(f.get("home_team")) + " - " + _od_name(f.get("away_team")),
+                "competition": _od_name(f.get("competition")),
+                "slug": slug,
+                "kickoff": kickoff.isoformat(),
+                "selections": len(rows),
+                "marketKeysCount": len(key_counts),
+                "marketKeys": market_keys,
+                "result": _od_simple(result[:3]),
+                "goals25": _od_simple(goals[:2]),
+                "btts": _od_simple(btts[:2]),
+                "corners": _od_pair(rows, ["corner"], 9.5,
+                                    exclude=["race", "handicap", "first", "second", "half", "team"]),
+                "cards": _od_pair(rows, ["card", "booking"], 4.5,
+                                  exclude=["race", "handicap", "first", "second", "half", "team", "player"]),
+            })
+        quota = _quota_real("oddsDirect")
+        return {"configured": True, "fixturesTotal": meta.get("count"),
+                "upcoming72h": len(upcoming), "samples": samples,
+                "usage": usage_count("oddsDirect"), "cap": CAPS["oddsDirect"],
+                "remainingReal": quota.get("remaining"),
+                "note": "Modo prueba: todavia no alimenta picks. Compara estas cuotas con bet365.es en el mismo partido y mercado."}
+    except HTTPException as e:
+        return {"configured": True, "error": e.detail,
+                "usage": usage_count("oddsDirect"), "cap": CAPS["oddsDirect"]}
+
 
 @app.get("/api/fixtures")
 async def fixtures(request: Request, date: str = "", force: int = 0):
@@ -4019,7 +4199,7 @@ def _model_metrics_server(ev, fair_by_name, league_key):
 
 
 def _scheduler_defaults():
-    return {"version": 32, "enabled": True, "times": ["09:30", "16:30"], "group": "todo",
+    return {"version": 33, "enabled": True, "times": ["09:30", "16:30"], "group": "todo",
             "deepLimit": 4, "minProb": 65, "minEdge": 3, "maxAlerts": 10,
             "onlySpain": True, "quotaGuard": 90, "catchUpHours": 3}
 
@@ -4789,7 +4969,7 @@ async def _send_external_alerts(alerts, run):
     if not alerts:
         return {"telegram": False, "webhook": False}
     result = {"telegram": False, "webhook": False}
-    lines = ["⚑ Value Studio V32: %d alerta(s) nueva(s)" % len(alerts)]
+    lines = ["⚑ Value Studio V33: %d alerta(s) nueva(s)" % len(alerts)]
     for pick in alerts[:5]:
         kickoff = _parse_dt(pick.get("date"))
         when = kickoff.astimezone(ZoneInfo("Europe/Madrid")).strftime("%d/%m %H:%M") if kickoff else ""
@@ -5855,7 +6035,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 @media(max-width:640px){body{padding-left:10px;padding-right:10px}.hero{display:block;padding:20px}.hero .primary{width:100%;margin-top:8px}.kpi-grid{grid-template-columns:repeat(2,1fr)}.action-grid{grid-template-columns:1fr 1fr}.action{min-height:132px;padding:15px}.form-grid{grid-template-columns:1fr 1fr}.preset-row{grid-template-columns:1fr 1fr}.league-actions{grid-template-columns:1fr}.toggle-row{grid-template-columns:1fr}.market-row{grid-template-columns:1fr}.nextgoal{grid-template-columns:repeat(3,1fr)}.vs-grid{grid-template-columns:1fr}.vs{margin:0 auto}.stat-cards{grid-template-columns:1fr}.pick-controls{grid-template-columns:1fr 1fr}.fixture-card{grid-template-columns:58px 1fr auto;padding:12px}.teams{font-size:16px}.odds-box .price{font-size:21px}.screen-head{align-items:flex-start}.brand span{display:none}}
 @media(min-width:920px){body{padding-left:238px;padding-bottom:34px}.bottom-nav{display:none}.side-nav{display:flex;flex-direction:column;gap:7px;position:fixed;left:0;top:0;bottom:0;width:218px;padding:84px 16px 18px;background:#081426;border-right:1px solid #1c2f4f;z-index:20}.side-nav button{text-align:left;background:transparent;color:#9db0cf;padding:13px 14px}.side-nav button.active{background:#12325f;color:#fff}.topbar{margin-left:-224px;padding-left:18px;padding-right:18px}}
 </style></head><body>
-<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 32</div></header>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Directo · Sistemas</span></div></div><div class="version">Versión 33</div></header>
 <nav class="side-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
@@ -6038,7 +6218,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
 <div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100" onchange="setBank(this.value)"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
 <div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas con partidos en 36 h (preflight gratuito) y el radar OddsPapi Bet365.es vs Pinnacle. 2. Elige 8 candidatos mezclando principales y resto de ligas, comprueba mínimo 4 a fondo y, si no salen 3 picks con probabilidad calibrada del 65% o más, sigue hasta 8. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula modelo propio por mercado con forma ponderada, xG real en ligas top cuando responde o xG estimado por tiros, estadísticas StatsHub MCP de goles, córners, tarjetas, tiros y faltas si está conectado (web pública de respaldo), alineaciones previstas StatsHub y confirmadas Sofascore/API-Football, bajas/dudosos y árbitro con histórico si existe. 5. Mezcla mercado y modelo en una probabilidad calibrada y ordena solo picks sin 1X2 con calibrada ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Escaneos programados V29</b><div class="muted">En Alarmas puedes fijar horas. El servidor revisa ligas con partidos en 36 h sin pagar las vacías, comprueba 6 candidatos con los 5 mercados, suma el radar OddsPapi gratis y guarda alertas nuevas sin repetir la misma. Ritmo mensual para no quemar Odds API. Si Render gratuito duerme, recupera el escaneo al despertar dentro de 3 h.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
-<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 32 cobertura real: escáner con todas las ligas activas que devuelva la API y partidos en 48 h, radar OddsPapi con relleno de catálogo hasta 9 ligas, conteo honesto de errores y extra desactivadas, StatsHub con guardado permanente cifrado, FootballOdds demo desactivado y ritmo mensual de créditos. Calculadora en directo con histórico de equipos, rangos de probabilidad y fiabilidad según el contexto. Scoremer como fuente de directo por enlace del partido para rellenar minuto, marcador, córners, tarjetas, rojas y tiros a puerta. Calculadora en directo con minuto, marcador, córners y tarjetas. Picks del día y alertas revisando todas las ligas activas. StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
+<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 33 OddsDirect en modo prueba para contrastar cuotas Bet365 .com contra bet365.es antes de usarlas en picks. Cobertura real: escáner con todas las ligas activas que devuelva la API y partidos en 48 h, radar OddsPapi con relleno de catálogo hasta 9 ligas, conteo honesto de errores y extra desactivadas, StatsHub con guardado permanente cifrado, FootballOdds demo desactivado y ritmo mensual de créditos. Calculadora en directo con histórico de equipos, rangos de probabilidad y fiabilidad según el contexto. Scoremer como fuente de directo por enlace del partido para rellenar minuto, marcador, córners, tarjetas, rojas y tiros a puerta. Calculadora en directo con minuto, marcador, córners y tarjetas. Picks del día y alertas revisando todas las ligas activas. StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
 </section>
 </main>
 <nav class="bottom-nav">
@@ -6080,6 +6260,33 @@ async function copyStatsHubBlob(){
     alert('Copiado. En Render crea la variable '+d.env+' y pega el texto copiado como valor. No lo mandes por chat.');
   }catch(e){alert(e.message);}
 }
+async function loadOddsDirectSample(){
+  const el=document.getElementById('oddsDirectSample');
+  if(!el)return;
+  el.innerHTML='<span class="muted">Probando OddsDirect…</span>';
+  try{
+    const d=await api('/api/oddsdirect/sample?force=1');
+    if(!d.configured){el.innerHTML='<span class="bad">'+esc(d.message||'Sin clave')+'</span>';return;}
+    if(d.error){el.innerHTML='<span class="bad">OddsDirect error: '+esc(d.error)+'</span>';return;}
+    const fmt=arr=>(arr&&arr.length)?arr.map(x=>esc(x.name)+' <b>'+Number(x.odds).toFixed(2)+'</b>').join(' · '):'<span class="muted">sin dato</span>';
+    const pair=p=>p?(esc(p.market)+' '+esc(p.line)+': '+fmt(p.selections)):'<span class="muted">sin dato</span>';
+    let h='<div class="muted">'+esc(d.note||'')+'</div>';
+    h+='<div>Partidos en la fuente: <b>'+esc(d.fixturesTotal??'-')+'</b> · próximos 72 h revisables: <b>'+esc(d.upcoming72h??'-')+'</b> · uso local '+esc(d.usage)+'/'+esc(d.cap)+(d.remainingReal!==null&&d.remainingReal!==undefined?' · restantes reales <b>'+esc(d.remainingReal)+'</b>':'')+'</div>';
+    (d.samples||[]).forEach(x=>{
+      const when=x.kickoff?new Date(x.kickoff).toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
+      h+='<div class="line-detail"><b>'+esc(x.match)+'</b><div class="muted">'+esc(x.competition)+' · '+esc(when)+' · '+esc(x.selections)+' selecciones · '+esc(x.marketKeysCount)+' mercados</div>'
+        +'<div>1X2: '+fmt(x.result)+'</div>'
+        +'<div>Goles 2.5: '+fmt(x.goals25)+'</div>'
+        +'<div>Ambos marcan: '+fmt(x.btts)+'</div>'
+        +'<div>Córners: '+pair(x.corners)+'</div>'
+        +'<div>Tarjetas: '+pair(x.cards)+'</div>'
+        +'<div class="muted" style="font-size:11px;word-break:break-word">'+esc((x.marketKeys||[]).join(' · '))+'</div></div>';
+    });
+    if(!(d.samples||[]).length)h+='<div class="empty"><b>Sin partidos de muestra</b>La clave responde, pero no hay partidos revisables en 72 h.</div>';
+    el.innerHTML=h;
+  }catch(e){el.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
+}
+
 function handleStatsHubReturn(){
   const params=new URLSearchParams(window.location.search);
   const value=params.get('statshub');
@@ -6101,6 +6308,9 @@ async function loadStatus(test=0){
         const tools=v.tools?' · '+v.tools+' herramientas':'';
         const button=v.connected?(v.source==='env'||v.source==='env-blob'?'<button class="ghost" onclick="connectStatsHub()">Reconectar por OAuth</button> <span class="ok">guardado permanente</span>':'<button class="ghost" onclick="connectStatsHub()">Reconectar</button> <button class="ghost" onclick="copyStatsHubBlob()">Copiar guardado permanente</button> <button class="ghost" onclick="disconnectStatsHub()">Desconectar</button>'):'<button class="primary" onclick="connectStatsHub()">Conectar StatsHub</button>';
         return '<div class="line-detail"><b>StatsHub MCP</b><div>'+state+' · uso '+v.usage+'/'+v.cap+refresh+tools+(v.test?' · prueba: '+esc(v.test):'')+'</div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">'+button+'</div><div class="muted">Sin API key: OAuth una vez y el servidor renueva el token solo.</div></div>';
+      }
+      if(k==='oddsDirect'){
+        return '<div class="line-detail"><b>OddsDirect Bet365 .com</b><div>'+(v.configured?'<span class="ok">configurada</span>':'<span class="bad">sin clave</span>')+' · uso local '+v.usage+'/'+v.cap+(v.remainingReal!==null&&v.remainingReal!==undefined?' · <b>restantes reales '+v.remainingReal+'</b>':'')+(v.test?' · prueba: '+esc(v.test):'')+'</div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"><button class="ghost" onclick="loadOddsDirectSample()">Probar OddsDirect</button></div><div class="muted">Modo prueba V33: enseña cuotas para comparar con bet365.es. Todavía no alimenta picks. Clave en Render: ODDS_DIRECT_KEY.</div><div id="oddsDirectSample" style="margin-top:8px"></div></div>';
       }
       if(k==='scoremer'){
         return '<div class="line-detail"><b>Scoremer directo</b><div><span class="ok">sin clave</span> · importador por URL match_live en Directo</div><div class="muted">No hay API pública: pega el enlace del partido y rellena la calculadora. Puede bloquear la IP del servidor; en ese caso abre Scoremer y copia los números.</div></div>';
@@ -6853,7 +7063,7 @@ function renderStrongModel(p){
   const model=p&&p.strongModel;
   if(!model)return '';
   const notes=(model.notes||[]).map(x=>'<span class="pick-tag">'+esc(x)+'</span>').join('');
-  return '<div class="auto-stats"><h4>Modelo fuerte V32 · calidad '+esc(modelQualityLabel(model.quality))+' ('+Math.round((model.quality||0)*100)+'%)</h4>'
+  return '<div class="auto-stats"><h4>Modelo fuerte V33 · calidad '+esc(modelQualityLabel(model.quality))+' ('+Math.round((model.quality||0)*100)+'%)</h4>'
     +'<div class="pick-meta">Mercado <b>'+pctFmt(p.fair,1)+'</b> · modelo propio <b>'+pctFmt(p.modelProb,1)+'</b> · calibrada <b>'+pctFmt(p.calibratedProb,1)+'</b></div>'
     +'<div class="pick-meta" style="margin-top:6px">Goles esperados modelo '+Number(model.lh).toFixed(2)+' - '+Number(model.la).toFixed(2)
     +' · córners '+Number(model.cornersLambda).toFixed(1)+' · tarjetas '+Number(model.cardsLambda).toFixed(1)+'</div>'
@@ -7481,7 +7691,7 @@ function renderDailyLoading(text){
 function loadStoredDailyPicks(){
   try{
     const data=JSON.parse(localStorage.getItem('dailyPicksV12')||'null');
-    return data&&data.version>=32?data:null;
+    return data&&data.version>=33?data:null;
   }catch(e){return null;}
 }
 let dailyRunning=false;
@@ -7503,7 +7713,7 @@ async function generateDailyPicks(auto=false){
       [rv,re].forEach(r=>{((r.data&&r.data.picks)||[]).forEach(p=>{if(p.market!=='1X2'&&(p.calibratedProb||0)>=0.60)radarPicks.push(p);});});
     }catch(e){}
     const topPicks=selectTopDailyPicks(radarPicks);
-    const data={version:32,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(radarPicks,topPicks)};
+    const data={version:33,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:0,scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(radarPicks,topPicks)};
     registerDailyPicks(data.picks);
     localStorage.setItem('dailyPicksV12',JSON.stringify(data));renderDailyPicks(data);return;
   }
@@ -7529,7 +7739,7 @@ async function generateDailyPicks(auto=false){
   }
   lastMeta='Picks que pasan filtro · sin 1X2 · calibrada ≥65% · '+checked+' partidos a fondo';
   renderOdds(lastAnalysed,lastMeta);
-  const topPicks=selectTopDailyPicks(allPicks);const data={version:32,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(allPicks,topPicks)};
+  const topPicks=selectTopDailyPicks(allPicks);const data={version:33,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked,scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(allPicks,topPicks)};
   [...data.picks,...(data.watch||[])].forEach(p=>{if(p.strongModel)delete p.strongModel.matrix;});
   registerDailyPicks(data.picks);
   localStorage.setItem('dailyPicksV12',JSON.stringify(data));
@@ -7542,9 +7752,9 @@ async function generateDailyPicks(auto=false){
 function autoDailyOnOpen(){
   const today=madridDateKey(Date.now());
   const stored=loadStoredDailyPicks();
-  if(stored&&stored.date===today&&stored.version>=32)return;
-  if(localStorage.getItem('dailyAutoAttemptV32')===today)return;
-  localStorage.setItem('dailyAutoAttemptV32',today);
+  if(stored&&stored.date===today&&stored.version>=33)return;
+  if(localStorage.getItem('dailyAutoAttemptV33')===today)return;
+  localStorage.setItem('dailyAutoAttemptV33',today);
   setTimeout(()=>generateDailyPicks(true),900);
 }
 function renderOdds(analysed,meta){
@@ -8026,7 +8236,7 @@ async function enableNotifications(){
 let schedulerData=null,schedulerFormDirty=false,alertPollStarted=false,alertFastTimer=null;
 function markSchedulerDirty(){schedulerFormDirty=true;}
 function fmtDateTime(value){if(!value)return '—';const d=new Date(value);return isNaN(d)?String(value):d.toLocaleString('es-ES',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'});}
-function collectSchedulerSettings(){return {enabled:document.getElementById('schedEnabled').checked,times:document.getElementById('schedTimes').value,group:document.getElementById('schedGroup').value,deepLimit:Number(document.getElementById('schedDeep').value),minProb:Number(document.getElementById('schedProb').value),minEdge:Number(document.getElementById('schedEdge').value),maxAlerts:Number(document.getElementById('schedMax').value),quotaGuard:Number(document.getElementById('schedQuota').value),onlySpain:document.getElementById('schedSpain').checked,version:32};}
+function collectSchedulerSettings(){return {enabled:document.getElementById('schedEnabled').checked,times:document.getElementById('schedTimes').value,group:document.getElementById('schedGroup').value,deepLimit:Number(document.getElementById('schedDeep').value),minProb:Number(document.getElementById('schedProb').value),minEdge:Number(document.getElementById('schedEdge').value),maxAlerts:Number(document.getElementById('schedMax').value),quotaGuard:Number(document.getElementById('schedQuota').value),onlySpain:document.getElementById('schedSpain').checked,version:33};}
 function fillSchedulerForm(settings){if(schedulerFormDirty||!settings)return;document.getElementById('schedEnabled').checked=!!settings.enabled;document.getElementById('schedTimes').value=(settings.times||[]).join(', ');document.getElementById('schedGroup').value=settings.group||'todo';document.getElementById('schedDeep').value=settings.deepLimit||6;document.getElementById('schedProb').value=settings.minProb||65;document.getElementById('schedEdge').value=settings.minEdge??3;document.getElementById('schedMax').value=settings.maxAlerts||10;document.getElementById('schedQuota').value=settings.quotaGuard||90;document.getElementById('schedSpain').checked=!!settings.onlySpain;}
 function renderScheduler(data){
   schedulerData=data;fillSchedulerForm(data.settings);
