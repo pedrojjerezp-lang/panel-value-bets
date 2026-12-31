@@ -2645,6 +2645,94 @@ def _bp_num_or_none(value):
     except Exception:
         return None
 
+
+def _bp_excluded_map(raw):
+    out = {}
+    for item in raw or []:
+        if not isinstance(item, dict):
+            continue
+        league = str(item.get("league") or "")
+        team = norm_team(item.get("team") or "")
+        venue = str(item.get("venue") or "both")
+        if not league or not team or venue not in ("home", "away", "both"):
+            continue
+        venues = out.setdefault((league, team), set())
+        if venue == "both":
+            venues.update(("home", "away"))
+        else:
+            venues.add(venue)
+    return out
+
+def _bp_is_excluded(excluded, league, home, away):
+    return ("home" in excluded.get((league, norm_team(home)), set())
+            or "away" in excluded.get((league, norm_team(away)), set()))
+
+def _bp_empty_team_stat():
+    return {"bets": 0, "pricedBets": 0, "hits": 0, "profit": 0.0, "priceSum": 0.0}
+
+def _bp_add_team_stat(stats, league, team, venue, hit, price, unit):
+    row = stats.setdefault((league, team), {"home": _bp_empty_team_stat(), "away": _bp_empty_team_stat()})
+    item = row[venue]
+    item["bets"] += 1
+    item["hits"] += 1 if hit else 0
+    if price:
+        item["pricedBets"] += 1
+        item["priceSum"] += price
+        item["profit"] += (price - 1) * unit if hit else -unit
+
+def _bp_final_team_stat(item, unit):
+    bets = item["bets"]
+    priced = item["pricedBets"]
+    return {"bets": bets, "pricedBets": priced, "hits": item["hits"],
+            "hitRate": round(item["hits"] / bets, 4) if bets else None,
+            "avgPrice": round(item["priceSum"] / priced, 3) if priced else None,
+            "profit": round(item["profit"], 2) if priced else None,
+            "yield": round(item["profit"] / (priced * unit), 4) if priced else None}
+
+def _bp_current_price(ev, market_key, book):
+    spec = {
+        "home": ("h2h", ev.get("home_team"), None), "draw": ("h2h", "Draw", None),
+        "away": ("h2h", ev.get("away_team"), None),
+        "over15": ("totals", "Over", 1.5), "under15": ("totals", "Under", 1.5),
+        "over25": ("totals", "Over", 2.5), "under25": ("totals", "Under", 2.5),
+        "over35": ("totals", "Over", 3.5), "under35": ("totals", "Under", 3.5),
+        "bttsYes": ("btts", "Yes", None), "bttsNo": ("btts", "No", None),
+    }.get(market_key)
+    if not spec:
+        return None, None
+    market_name, outcome_name, point = spec
+    prices = []
+    chosen = None
+    for bookmaker in ev.get("bookmakers") or []:
+        market = next((m for m in (bookmaker.get("markets") or []) if m.get("key") == market_name), None)
+        if not market:
+            continue
+        outcome = next((o for o in (market.get("outcomes") or [])
+                        if o.get("name") == outcome_name
+                        and (point is None or _bp_num_or_none(o.get("point")) == point)), None)
+        price = _bp_num_or_none((outcome or {}).get("price"))
+        if not price or price <= 1:
+            continue
+        prices.append(price)
+        key = str(bookmaker.get("key") or "").lower()
+        if (book == "bet365" and key == "bet365") or (book == "betfair" and key in ("betfair_ex_eu", "betfair")):
+            chosen = price
+    avg_price = sum(prices) / len(prices) if prices else None
+    if book == "avg":
+        chosen = avg_price
+    return chosen, avg_price
+
+def _bp_current_markets_needed(keys):
+    needed = set()
+    for key in keys:
+        if key in ("home", "draw", "away"):
+            needed.add("h2h")
+        elif key in ("over15", "under15", "over25", "under25", "over35", "under35"):
+            needed.add("totals")
+        elif key in ("bttsYes", "bttsNo"):
+            needed.add("btts")
+    return sorted(needed)
+
 @app.post("/api/backtest")
 async def backtest(request: Request):
     require_auth(request)
@@ -2668,8 +2756,12 @@ async def backtest(request: Request):
     months = set(int(x) for x in (f.get("months") or []) if str(x).isdigit())
     include_team = norm_team(f.get("includeTeam") or "")
     exclude_team = norm_team(f.get("excludeTeam") or "")
+    excluded = _bp_excluded_map(body.get("excludedTeams"))
     picks, bankroll, running = [], [], 0.0
     checked = 0
+    team_stats = {}
+    team_universe = {}
+    league_context = {}
     for league in leagues:
         code = AUTO_STATS_LEAGUES[league]["csv"]
         rows = await get_csv_rows(code, seasons=max(seasons, _bp_seasons_needed([sample])))
@@ -2693,6 +2785,9 @@ async def backtest(request: Request):
                 return [r for r in candidates if season_index <= int(r.get("_season_index") or 0) <= season_index + span - 1][::-1]
             home_prior, away_prior = prior(home, "home"), prior(away, "away")
             checked += 1 if evaluate else 0
+            if evaluate:
+                team_universe[(league, home)] = True
+                team_universe[(league, away)] = True
             real = _bp_combined_cuota(home_prior, away_prior) if len(home_prior) >= 3 and len(away_prior) >= 3 else {}
             real_item = real.get(market["real"]) or {}
             real_odds, real_p = real_item.get("odds"), real_item.get("p")
@@ -2721,8 +2816,6 @@ async def backtest(request: Request):
             if months and (not date or date.month not in months):
                 ok = False
             if include_team and include_team not in norm_team(home + " " + away):
-                ok = False
-            if exclude_team and exclude_team in norm_team(home + " " + away):
                 ok = False
             if f.get("optimal"):
                 opp_prices = []
@@ -2776,14 +2869,22 @@ async def backtest(request: Request):
                 ok = False
             hit = market["hit"](match)
             if ok and hit is not None:
-                profit = (price - 1) * unit if hit and price else (-unit if price else 0.0)
-                running += profit
-                bankroll.append(round(running, 2))
-                picks.append({"date": raw.get("Date") or "", "league": LEAGUES.get(league, league),
-                              "match": home + " - " + away, "score": "%d-%d" % (hg, ag),
-                              "ht": ("%d-%d" % (match["HTHG"], match["HTAG"])) if match["HTHG"] is not None else "",
-                              "price": price, "realOdds": real_odds, "value": round(value, 4) if value is not None else None,
-                              "hit": bool(hit), "profit": round(profit, 2), "jornada": jornada})
+                # Rentabilidad por equipo antes de aplicar exclusiones manuales:
+                # así puedes ver si conviene quitarlo y volver a ponerlo.
+                _bp_add_team_stat(team_stats, league, home, "home", bool(hit), price, unit)
+                _bp_add_team_stat(team_stats, league, away, "away", bool(hit), price, unit)
+                manually_excluded = _bp_is_excluded(excluded, league, home, away)
+                legacy_excluded = bool(exclude_team and exclude_team in norm_team(home + " " + away))
+                if not manually_excluded and not legacy_excluded:
+                    profit = (price - 1) * unit if hit and price else (-unit if price else 0.0)
+                    running += profit
+                    bankroll.append(round(running, 2))
+                    picks.append({"date": raw.get("Date") or "", "league": LEAGUES.get(league, league),
+                                  "leagueKey": league, "home": home, "away": away,
+                                  "match": home + " - " + away, "score": "%d-%d" % (hg, ag),
+                                  "ht": ("%d-%d" % (match["HTHG"], match["HTAG"])) if match["HTHG"] is not None else "",
+                                  "price": price, "realOdds": real_odds, "value": round(value, 4) if value is not None else None,
+                                  "hit": bool(hit), "profit": round(profit, 2), "jornada": jornada})
             # Añadir el partido al histórico solo después de evaluarlo: sin mirar el futuro.
             for team, side, gf, ga, htg, atg, opp in (
                     (home, "home", hg, ag, match["HTHG"], match["HTAG"], away),
@@ -2792,6 +2893,7 @@ async def backtest(request: Request):
                     {"date": raw.get("Date") or "", "_season_index": season_index, "side": side,
                      "opponent": opp, "gf": gf, "ga": ga, "ht_gf": htg, "ht_ga": atg, "cards": None,
                      "corners_for": None, "corners_against": None})
+        league_context[league] = {"teamRows": team_rows, "seasonCounts": season_counts}
     picks.sort(key=lambda p: (_bp_parse_date(p.get("date")) or datetime.date.min, p.get("league") or "", p.get("match") or ""))
     running, bankroll = 0.0, []
     for p in picks:
@@ -2806,6 +2908,148 @@ async def backtest(request: Request):
     for p in picks:
         current_losing = current_losing + 1 if not p["hit"] else 0
         max_losing = max(max_losing, current_losing)
+    # Próximos 5 días con los mismos parámetros del sistema.
+    upcoming, upcoming_checked, upcoming_notes = [], 0, []
+    needed_keys = [market_key] + list(market.get("opp") or []) + ([second_key] if second_key else [])
+    needed_markets = _bp_current_markets_needed(needed_keys)
+    for league in leagues:
+        events = await _odds_events_window(league, 120)
+        if events is None:
+            upcoming_notes.append(LEAGUES.get(league, league) + ": sin partidos próximos de la fuente de cuotas")
+            continue
+        odds_by_id = {}
+        if events and needed_markets:
+            try:
+                odds_res = await cached_fetch(
+                    "backtest-odds:v43:" + league + ":" + ",".join(needed_markets), 7200, 0, "oddsApi",
+                    "https://api.the-odds-api.com/v4/sports/" + league + "/odds", {},
+                    {"apiKey": KEYS["oddsApi"], "regions": "eu", "markets": ",".join(needed_markets),
+                     "oddsFormat": "decimal"}, cost=len(needed_markets))
+                odds_by_id = {str(ev.get("id")): ev for ev in (odds_res.get("data") or []) if isinstance(ev, dict)}
+            except Exception as e:
+                upcoming_notes.append(LEAGUES.get(league, league) + ": cuota actual no disponible (" + str(getattr(e, "detail", type(e).__name__))[:90] + ")")
+        context = league_context.get(league) or {}
+        team_rows = context.get("teamRows") or {}
+        season_counts = context.get("seasonCounts") or {}
+        names = list(team_rows.keys())
+        def upcoming_prior(team, side):
+            venue = _bp_venue(venue_mode, side)
+            candidates = [r for r in team_rows.get(team, []) if venue == "all" or r["side"] == venue]
+            if sample == "8":
+                return candidates[-8:][::-1]
+            span = int(sample)
+            return [r for r in candidates if int(r.get("_season_index") or 0) < span][::-1]
+        for ev in events:
+            kickoff = _parse_dt(ev.get("commence_time"))
+            home_event, away_event = ev.get("home_team") or "", ev.get("away_team") or ""
+            if not kickoff or not home_event or not away_event:
+                continue
+            upcoming_checked += 1
+            home = best_team_name(home_event, names) or home_event
+            away = best_team_name(away_event, names) or away_event
+            home_prior, away_prior = upcoming_prior(home, "home"), upcoming_prior(away, "away")
+            real = _bp_combined_cuota(home_prior, away_prior) if len(home_prior) >= 3 and len(away_prior) >= 3 else {}
+            real_item = real.get(market["real"]) or {}
+            real_odds, real_p = real_item.get("odds"), real_item.get("p")
+            odds_ev = odds_by_id.get(str(ev.get("id"))) or ev
+            price, avg_price = _bp_current_price(odds_ev, market_key, book)
+            value = (price / real_odds - 1) if price and real_odds else None
+            jornada = int(season_counts.get((0, home)) or 0) + 1
+            local_kickoff = kickoff.astimezone(ZoneInfo("Europe/Madrid"))
+            ok = True
+            def between_up(value, lo_key, hi_key):
+                lo, hi = fnum(lo_key), fnum(hi_key)
+                if lo is None and hi is None:
+                    return True
+                if value is None:
+                    return False
+                return (lo is None or value >= lo) and (hi is None or value <= hi)
+            ok = ok and between_up(price, "bookMin", "bookMax")
+            ok = ok and between_up(real_odds, "realMin", "realMax")
+            ok = ok and between_up(value * 100 if value is not None else None, "valueMin", "valueMax")
+            ok = ok and between_up(jornada, "roundMin", "roundMax")
+            if days and local_kickoff.weekday() not in days:
+                ok = False
+            if months and local_kickoff.month not in months:
+                ok = False
+            if include_team and include_team not in norm_team(home_event + " " + away_event):
+                ok = False
+            if exclude_team and exclude_team in norm_team(home_event + " " + away_event):
+                ok = False
+            if _bp_is_excluded(excluded, league, home, away):
+                ok = False
+            if f.get("optimal"):
+                opp_prices = []
+                for opp_key in market["opp"]:
+                    opp_price, _ = _bp_current_price(odds_ev, opp_key, book)
+                    if opp_price:
+                        opp_prices.append(opp_price)
+                if not price or (opp_prices and price > min(opp_prices)):
+                    ok = False
+            if f.get("contrary"):
+                opp_real = [real[k]["p"] for k in market["opp"] if real.get(k)]
+                opp_book = []
+                for opp_key in market["opp"]:
+                    opp_price, _ = _bp_current_price(odds_ev, opp_key, book)
+                    if opp_price:
+                        opp_book.append(1 / opp_price)
+                if real_p is None or not price or not opp_real or not opp_book:
+                    ok = False
+                elif not ((real_p > max(opp_real)) != ((1 / price) > max(opp_book))):
+                    ok = False
+            diff_lo, diff_hi = fnum("bookDiffMin"), fnum("bookDiffMax")
+            if diff_lo is not None or diff_hi is not None:
+                if not price or not avg_price:
+                    ok = False
+                else:
+                    diff = abs(price / avg_price - 1) * 100
+                    if (diff_lo is not None and diff < diff_lo) or (diff_hi is not None and diff > diff_hi):
+                        ok = False
+            margin = fnum("margin")
+            if margin is not None:
+                opp_real = [real[k]["p"] for k in market["opp"] if real.get(k)]
+                if real_p is None or not opp_real or (real_p - max(opp_real)) * 100 < margin:
+                    ok = False
+            if second_key:
+                second = BP_BACKTEST_MARKETS[second_key]
+                second_real = (real.get(second["real"]) or {}).get("odds")
+                second_price, _ = _bp_current_price(odds_ev, second_key, book)
+                ok = ok and between_up(second_real, "secondRealMin", "secondRealMax")
+                ok = ok and between_up(second_price, "secondBookMin", "secondBookMax")
+            stat_min = fnum("statGoalsMin")
+            if stat_min is not None:
+                goals = [_avg([r["gf"] + r["ga"] for r in home_prior]), _avg([r["gf"] + r["ga"] for r in away_prior])]
+                combined_goals = _avg([x for x in goals if x is not None])
+                if combined_goals is None or combined_goals < stat_min:
+                    ok = False
+            sample_min = fnum("sampleMin")
+            if sample_min is not None and min(len(home_prior), len(away_prior)) < sample_min:
+                ok = False
+            if ok:
+                upcoming.append({
+                    "kickoff": kickoff.isoformat(), "date": local_kickoff.strftime("%d/%m %H:%M"),
+                    "league": LEAGUES.get(league, league), "leagueKey": league,
+                    "home": home_event, "away": away_event, "match": home_event + " - " + away_event,
+                    "market": market["label"], "price": round(price, 3) if price else None,
+                    "realOdds": real_odds, "value": round(value, 4) if value is not None else None,
+                    "jornada": jornada, "sampleHome": len(home_prior), "sampleAway": len(away_prior)})
+    upcoming.sort(key=lambda x: x.get("kickoff") or "")
+
+    team_profitability = []
+    for league, team in sorted(team_universe, key=lambda x: (LEAGUES.get(x[0], x[0]), x[1])):
+        raw = team_stats.get((league, team)) or {"home": _bp_empty_team_stat(), "away": _bp_empty_team_stat()}
+        both_raw = _bp_empty_team_stat()
+        for venue in ("home", "away"):
+            for key in both_raw:
+                both_raw[key] += raw[venue][key]
+        team_profitability.append({
+            "league": LEAGUES.get(league, league), "leagueKey": league, "team": team,
+            "home": _bp_final_team_stat(raw["home"], unit),
+            "away": _bp_final_team_stat(raw["away"], unit),
+            "both": _bp_final_team_stat(both_raw, unit),
+            "excludedVenues": sorted(excluded.get((league, norm_team(team)), set())),
+        })
+
     return {"source": "api", "data": {
         "market": market["label"], "book": book, "checked": checked, "bets": len(picks),
         "pricedBets": len(priced), "hits": hits,
@@ -2815,6 +3059,9 @@ async def backtest(request: Request):
         "profit": round(profit, 2), "yield": round(profit / staked, 4) if staked else None,
         "maxLosingStreak": max_losing, "bankroll": bankroll[-300:],
         "picks": picks[-200:][::-1],
+        "upcoming": upcoming, "upcomingChecked": upcoming_checked,
+        "upcomingNote": " · ".join(upcoming_notes) if upcoming_notes else None,
+        "teamProfitability": team_profitability,
         "note": None if priced else "Este mercado no tiene cuota histórica en la fuente gratuita: se muestra acierto y cuota real, sin yield inventado."}}
 
 @app.get("/api/auto-stats")
@@ -8424,7 +8671,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 .bp-strip{display:flex;flex-wrap:wrap;gap:7px;margin-top:9px}
 .bp-strip span{background:#0b1930;border:1px solid #22385e;border-radius:999px;padding:6px 10px;font-size:13px}
 </style></head><body>
-<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Futuros · Directo · Sistemas</span></div></div><div class="version">Versión 42</div></header>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Futuros · Directo · Sistemas</span></div></div><div class="version">Versión 43</div></header>
 <nav class="side-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
@@ -8677,7 +8924,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="screen-head"><div><h2>Sistemas</h2><p>Control automático: resultados, cierre, CLV y rendimiento.</p></div><button id="controlBtn" class="primary" onclick="autoControlPicks(true)">Actualizar control</button></div>
 <div class="panel"><div class="screen-head" style="margin:0"><div><h3>Auditoría del radar</h3><p>Value liquidado del proveedor en feeds españoles: yield, CLV contra cierre Pinnacle y % que bate el cierre.</p></div><button class="ghost" onclick="loadProviderAudit(true)">Auditar</button></div><div id="providerAudit" style="margin-top:12px"><div class="empty"><b>Sin auditar</b>Si un segmento no bate el cierre con muestra, se apaga.</div></div></div>
 <div class="panel" id="bpBacktestPanel">
-<h3>Backtesting · crea tu sistema prepartido</h3>
+<h3>Backtesting · crea tu sistema prepartido</h3><p class="muted">Al probar el sistema verás histórico, partidos de los próximos 5 días que cumplen tus parámetros y rentabilidad por equipo en casa, fuera y ambas para quitar o poner equipos por sede.</p>
 <p class="muted">Prueba la rentabilidad pasada con cuotas de cierre históricas. Mercados con cuota histórica real: 1X2 y Over/Under 2.5. En el resto verás acierto y cuota real media, sin inventar yield.</p>
 <div id="bpBacktestForm"></div>
 <div id="bpBacktestOut" style="margin-top:12px"><div class="empty"><b>Sin sistema probado</b>Elige ligas, temporadas, mercado y filtros y pulsa Probar sistema.</div></div>
@@ -8740,7 +8987,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
 <div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100" onchange="setBank(this.value)"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
 <div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas con partidos en 36 h (preflight gratuito) y el radar OddsPapi Bet365.es vs Pinnacle. 2. Elige 8 candidatos mezclando principales y resto de ligas, comprueba mínimo 4 a fondo y, si no salen 3 picks con probabilidad calibrada del 65% o más, sigue hasta 8. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula modelo propio por mercado con forma ponderada, xG real en ligas top cuando responde o xG estimado por tiros, estadísticas StatsHub MCP de goles, córners, tarjetas, tiros y faltas si está conectado (web pública de respaldo), alineaciones previstas StatsHub y confirmadas Sofascore/API-Football, bajas/dudosos y árbitro con histórico si existe. 5. Mezcla mercado y modelo en una probabilidad calibrada y ordena solo picks sin 1X2 con calibrada ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Escaneos programados V29</b><div class="muted">En Alarmas puedes fijar horas. El servidor revisa ligas con partidos en 36 h sin pagar las vacías, comprueba 6 candidatos con los 5 mercados, suma el radar OddsPapi gratis y guarda alertas nuevas sin repetir la misma. Ritmo mensual para no quemar Odds API. Si Render gratuito duerme, recupera el escaneo al despertar dentro de 3 h.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
-<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 42 soluciona el HTTP 403 de Scoremer probando enlace exacto, ruta /es/ y lector alternativo, y añade cajón para pegar el texto completo de la ficha con Ctrl+A, Ctrl+C y Ctrl+V. La V41 arregla el importador de Scoremer: acepta los dos formatos de ficha, enlaces www y lv, texto pegado alrededor del enlace y rellena ataques, ataques peligrosos, tiros, tiros a puerta y posesión. La V40 añade ritmo manual en la calculadora en directo: ataques, ataques peligrosos, tiros, tiros a puerta y posesión por equipo, clasificación automática cerrado, normal o ida y vuelta y ajuste en gol, córners, tarjetas, próximo gol y resultado final. La V39 pinta en Inicio y Prepartido el listado real de mercados OddsDirect revisados en los partidos de los picks diarios: agregado por mercado y detalle por partido, con selecciones, estado modelado o revisado sin modelo completo y 1X2 marcado como excluido. La V38 integra OddsDirect en picks diarios y alertas: recorre todos los mercados que devuelva Bet365.com, sin 1X2, los modela con StatsHub de equipo y jugador, descuenta el margen completo y exige calibrada ≥65%, mercado ≥58%, value ≥3% y cuota 1,10-2,10. La cuota se confirma en bet365.es. La V37 integra futuros de temporada Odds-API.io: todos los mercados season que devuelva la API, equipos y jugadores, consenso sin margen, mejor cuota española, guardado en seguimiento y liquidación por resultados. Sobre la V36 con la suite tipo BetPractice (perfiles, cuota real, PPP, rachas, explorador Market Analysis/NextGoal/Head2Head, backtesting, comunidad y alarmas generales) sobre la V35. Prueba OddsDirect por pasos con peticiones ligeras, timeout largo y diagnóstico del paso que falla. OddsDirect en modo prueba para contrastar cuotas Bet365 .com contra bet365.es antes de usarlas en picks. Cobertura real: escáner con todas las ligas activas que devuelva la API y partidos en 48 h, radar OddsPapi con relleno de catálogo hasta 9 ligas, conteo honesto de errores y extra desactivadas, StatsHub con guardado permanente cifrado, FootballOdds demo desactivado y ritmo mensual de créditos. Calculadora en directo con histórico de equipos, rangos de probabilidad y fiabilidad según el contexto. Scoremer como fuente de directo por enlace del partido para rellenar minuto, marcador, córners, tarjetas, rojas y tiros a puerta. Calculadora en directo con minuto, marcador, córners y tarjetas. Picks del día y alertas revisando todas las ligas activas. StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
+<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 43 mejora Backtesting: partidos de los próximos 5 días que cumplen los parámetros, rentabilidad de cada equipo de las ligas seleccionadas en casa, fuera y ambas, y botones para quitar o poner equipos por sede actualizando histórico y próximos. La V42 soluciona el HTTP 403 de Scoremer probando enlace exacto, ruta /es/ y lector alternativo, y añade cajón para pegar el texto completo de la ficha con Ctrl+A, Ctrl+C y Ctrl+V. La V41 arregla el importador de Scoremer: acepta los dos formatos de ficha, enlaces www y lv, texto pegado alrededor del enlace y rellena ataques, ataques peligrosos, tiros, tiros a puerta y posesión. La V40 añade ritmo manual en la calculadora en directo: ataques, ataques peligrosos, tiros, tiros a puerta y posesión por equipo, clasificación automática cerrado, normal o ida y vuelta y ajuste en gol, córners, tarjetas, próximo gol y resultado final. La V39 pinta en Inicio y Prepartido el listado real de mercados OddsDirect revisados en los partidos de los picks diarios: agregado por mercado y detalle por partido, con selecciones, estado modelado o revisado sin modelo completo y 1X2 marcado como excluido. La V38 integra OddsDirect en picks diarios y alertas: recorre todos los mercados que devuelva Bet365.com, sin 1X2, los modela con StatsHub de equipo y jugador, descuenta el margen completo y exige calibrada ≥65%, mercado ≥58%, value ≥3% y cuota 1,10-2,10. La cuota se confirma en bet365.es. La V37 integra futuros de temporada Odds-API.io: todos los mercados season que devuelva la API, equipos y jugadores, consenso sin margen, mejor cuota española, guardado en seguimiento y liquidación por resultados. Sobre la V36 con la suite tipo BetPractice (perfiles, cuota real, PPP, rachas, explorador Market Analysis/NextGoal/Head2Head, backtesting, comunidad y alarmas generales) sobre la V35. Prueba OddsDirect por pasos con peticiones ligeras, timeout largo y diagnóstico del paso que falla. OddsDirect en modo prueba para contrastar cuotas Bet365 .com contra bet365.es antes de usarlas en picks. Cobertura real: escáner con todas las ligas activas que devuelva la API y partidos en 48 h, radar OddsPapi con relleno de catálogo hasta 9 ligas, conteo honesto de errores y extra desactivadas, StatsHub con guardado permanente cifrado, FootballOdds demo desactivado y ritmo mensual de créditos. Calculadora en directo con histórico de equipos, rangos de probabilidad y fiabilidad según el contexto. Scoremer como fuente de directo por enlace del partido para rellenar minuto, marcador, córners, tarjetas, rojas y tiros a puerta. Calculadora en directo con minuto, marcador, córners y tarjetas. Picks del día y alertas revisando todas las ligas activas. StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
 </section>
 </main>
 <nav class="bottom-nav">
@@ -11806,6 +12053,79 @@ const BP_BT_MARKETS=[['home','1X2 · Ganador local'],['draw','1X2 · Empate'],['
 ['over35','Over 3.5 FT'],['under35','Under 3.5 FT'],['bttsYes','Ambos marcan Sí'],['bttsNo','Ambos marcan No'],
 ['htHome','1X2 HT · Local'],['htDraw','1X2 HT · Empate'],['htAway','1X2 HT · Visitante'],
 ['htOver05','Over 0.5 HT'],['htUnder05','Under 0.5 HT'],['htOver15','Over 1.5 HT'],['htUnder15','Under 1.5 HT']];
+
+let bpBtLastData=null;
+function bpBtExcluded(){
+  try{return JSON.parse(localStorage.getItem('bpBtExcludedTeamsV43')||'[]');}catch(e){return[];}
+}
+function bpBtSaveExcluded(list){
+  localStorage.setItem('bpBtExcludedTeamsV43',JSON.stringify(list));
+  bpBtRenderExcludedBox();
+}
+function bpBtRenderExcludedBox(){
+  const el=document.getElementById('bpBtExcludedBox');if(!el)return;
+  const list=bpBtExcluded();
+  if(!list.length){el.innerHTML='<p class="detail-note">Ningún equipo quitado. Después de probar el sistema, en la tabla de rentabilidad puedes quitar cada equipo en casa, fuera o en ambas.</p>';return;}
+  el.innerHTML=list.map((x,i)=>'<span class="pill" style="display:inline-flex;gap:6px;align-items:center;margin:3px">'
+    +esc(x.team)+' · '+esc(x.venue==='home'?'casa':x.venue==='away'?'fuera':'ambas')
+    +' <button type="button" class="ghost" style="padding:2px 7px" onclick="bpBtRemoveExcluded('+i+')">Poner</button></span>').join('');
+}
+function bpBtRemoveExcluded(index){
+  const list=bpBtExcluded();list.splice(index,1);bpBtSaveExcluded(list);
+  if(bpBtLastData)bpRunBacktest();
+}
+function bpBtToggleTeam(index,venue){
+  const row=(bpBtLastData?.teamProfitability||[])[index];if(!row)return;
+  let list=bpBtExcluded();
+  const same=x=>x.league===row.leagueKey&&x.team===row.team;
+  if(venue==='both'){
+    const hasHome=list.some(x=>same(x)&&(x.venue==='home'||x.venue==='both'));
+    const hasAway=list.some(x=>same(x)&&(x.venue==='away'||x.venue==='both'));
+    list=list.filter(x=>!same(x));
+    if(!(hasHome&&hasAway))list.push({league:row.leagueKey,team:row.team,venue:'both'});
+  }else{
+    const has=list.some(x=>same(x)&&(x.venue===venue||x.venue==='both'));
+    if(has){
+      const other=venue==='home'?'away':'home';
+      const hadOther=list.some(x=>same(x)&&(x.venue===other||x.venue==='both'));
+      list=list.filter(x=>!same(x));
+      if(hadOther)list.push({league:row.leagueKey,team:row.team,venue:other});
+    }else{
+      list.push({league:row.leagueKey,team:row.team,venue});
+    }
+  }
+  bpBtSaveExcluded(list);
+  bpRunBacktest();
+}
+function bpBtStatCell(x){
+  if(!x||!x.bets)return '<span class="muted">0 ap.</span>';
+  const profit=x.profit===null||x.profit===undefined?'sin cuota':((x.profit>=0?'+':'')+x.profit.toFixed(2)+' €');
+  const yld=x.yield===null||x.yield===undefined?'':(' · '+fmtSignedPct(x.yield));
+  return '<b>'+x.bets+' ap.</b> · '+(x.hitRate===null?'—':pctFmt(x.hitRate,0))+'<br><span class="'+(x.profit>=0?'bp-pos':'bp-neg')+'">'+profit+yld+'</span>';
+}
+function bpBtRenderTeamTable(){
+  const el=document.getElementById('bpBtTeamTable');if(!el||!bpBtLastData)return;
+  const q=(document.getElementById('bpBtTeamSearch')?.value||'').toLowerCase();
+  const sort=document.getElementById('bpBtTeamSort')?.value||'yield';
+  let rows=(bpBtLastData.teamProfitability||[]).map((row,index)=>({row,index}))
+    .filter(({row})=>!q||(row.team+' '+row.league).toLowerCase().includes(q));
+  rows.sort((a,b)=>{
+    const av=a.row.both,bv=b.row.both;
+    if(sort==='profit')return (bv.profit??-999999)-(av.profit??-999999);
+    if(sort==='bets')return bv.bets-av.bets;
+    if(sort==='team')return a.row.team.localeCompare(b.row.team);
+    return (bv.yield??-999)-(av.yield??-999)||bv.bets-av.bets;
+  });
+  el.innerHTML='<div style="overflow-x:auto"><table class="bp-table"><tr><th>Equipo</th><th>En casa</th><th>Fuera</th><th>Ambas</th><th>Quitar / poner</th></tr>'
+   +rows.map(({row,index})=>{
+     const ex=row.excludedVenues||[];
+     const btn=(venue,label)=>'<button type="button" class="'+(ex.includes(venue)?'danger':'ghost')+'" style="padding:4px 7px;margin:2px" onclick="bpBtToggleTeam('+index+',\''+venue+'\')">'+(ex.includes(venue)?'Poner ':'Quitar ')+label+'</button>';
+     const bothBtn='<button type="button" class="'+(ex.length>=2?'danger':'ghost')+'" style="padding:4px 7px;margin:2px" onclick="bpBtToggleTeam('+index+',\'both\')">'+(ex.length>=2?'Poner ambas':'Quitar ambas')+'</button>';
+     return '<tr><td><b>'+esc(row.team)+'</b><br><span class="muted">'+esc(row.league)+'</span></td>'
+      +'<td>'+bpBtStatCell(row.home)+'</td><td>'+bpBtStatCell(row.away)+'</td><td>'+bpBtStatCell(row.both)+'</td>'
+      +'<td style="white-space:nowrap">'+btn('home','casa')+btn('away','fuera')+bothBtn+'</td></tr>';
+   }).join('')+'</table></div>';
+}
 function bpRenderBacktestForm(){
   const el=document.getElementById('bpBacktestForm');if(!el||el.dataset.done)return;el.dataset.done='1';
   const btLeagues=BP_LEAGUES.filter(([k])=>!k.startsWith('extra:')&&!k.includes('copa')&&!k.includes('uefa')&&!k.includes('champs'));
@@ -11841,8 +12161,10 @@ function bpRenderBacktestForm(){
    +'<div class="field"><label>Muestra mínima por equipo</label><input id="btSampleMin" type="number" value="5"></div>'
    +'<label class="toggle"><input type="checkbox" id="btOptimal"> Solo cuota óptima</label>'
    +'<label class="toggle"><input type="checkbox" id="btContrary"> Apostar a lo contrario</label>'
-   +'</div><button class="primary big-btn" onclick="bpRunBacktest()">Probar sistema</button>'
+   +'</div><details class="league-picker" open><summary>Equipos quitados de este sistema</summary><div id="bpBtExcludedBox" style="margin-top:10px"></div></details>'
+   +'<button class="primary big-btn" onclick="bpRunBacktest()">Probar sistema</button>'
    +'<p class="detail-note">La cuota real de cada partido se calcula solo con partidos anteriores, sin mirar el futuro. Cuotas históricas de cierre de Bet365, Betfair Exchange o media cuando la fuente las trae.</p>';
+  bpBtRenderExcludedBox();
 }
 function bpToggleBtLeague(key,btn){
   const i=bpBtLeagues.indexOf(key);
@@ -11858,6 +12180,7 @@ async function bpRunBacktest(){
    market:document.getElementById('btMarket').value,secondMarket:document.getElementById('btSecond').value||null,
    book:document.getElementById('btBook').value,unit:bpBtNum('btUnit')||10,
    sample:document.getElementById('btSample').value,venue:document.getElementById('btVenue').value,
+   excludedTeams:bpBtExcluded(),
    filters:{bookMin:bpBtNum('btBookMin'),bookMax:bpBtNum('btBookMax'),realMin:bpBtNum('btRealMin'),realMax:bpBtNum('btRealMax'),
     valueMin:bpBtNum('btValueMin'),valueMax:bpBtNum('btValueMax'),roundMin:bpBtNum('btRoundMin'),roundMax:bpBtNum('btRoundMax'),
     days:list('btDays'),months:list('btMonths'),bookDiffMin:bpBtNum('btDiffMin'),bookDiffMax:bpBtNum('btDiffMax'),
@@ -11868,6 +12191,16 @@ async function bpRunBacktest(){
   try{
     const res=await api('/api/backtest',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
     const d=res.data;
+    bpBtLastData=d;
+    const upcomingHtml='<h4 style="margin-top:18px">Próximos 5 días que cumplen este sistema ('+(d.upcoming||[]).length+' de '+(d.upcomingChecked||0)+' revisados)</h4>'
+     +((d.upcoming||[]).length
+       ? '<div style="overflow-x:auto"><table class="bp-table"><tr><th>Fecha · partido</th><th>Mercado</th><th>Cuota casa</th><th>Cuota real</th><th>Valor</th><th>Jornada</th></tr>'
+         +d.upcoming.map(x=>'<tr><td>'+esc(x.date)+' · '+esc(x.league)+'<br><b>'+esc(x.match)+'</b></td><td>'+esc(x.market)+'</td>'
+           +'<td>'+(x.price?bpFormatOdds(x.price):'sin cuota')+'</td><td>'+(x.realOdds?bpFormatOdds(x.realOdds):'—')+'</td>'
+           +'<td>'+(x.value===null||x.value===undefined?'—':fmtSignedPct(x.value))+'</td><td>'+x.jornada+'</td></tr>').join('')
+         +'</table></div>'
+       : '<div class="empty"><b>Ningún partido próximo cumple todos los parámetros</b>Revisa cuota casa, cuota real, valor, jornada y equipos quitados.</div>')
+     +(d.upcomingNote?'<p class="warn">'+esc(d.upcomingNote)+'</p>':'');
     out.innerHTML='<h4>'+esc(d.market)+' · '+esc(d.book)+'</h4>'
      +'<div class="bp-mini"><div><span>Partidos revisados</span><b>'+d.checked+'</b></div>'
      +'<div><span>Apuestas</span><b>'+d.bets+'</b></div><div><span>Aciertos</span><b>'+(d.hitRate===null?'—':pctFmt(d.hitRate,1))+'</b></div>'
@@ -11877,14 +12210,23 @@ async function bpRunBacktest(){
      +'<div><span>Yield</span><b>'+(d.yield===null?'—':fmtSignedPct(d.yield))+'</b></div>'
      +'<div><span>Peor racha perdiendo</span><b>'+d.maxLosingStreak+'</b></div></div>'
      +(d.note?'<p class="warn">'+esc(d.note)+'</p>':'')
+     +upcomingHtml
+     +'<h4 style="margin-top:18px">Histórico del sistema</h4>'
      +'<canvas id="btCanvas" class="bp-canvas" width="900" height="360"></canvas>'
      +'<div style="overflow-x:auto;margin-top:12px"><table class="bp-table"><tr><th>Fecha · partido</th><th>Resultado</th><th>Cuota</th><th>Cuota real</th><th>Valor</th><th>Beneficio</th></tr>'
      +d.picks.slice(0,60).map(pick=>'<tr><td>'+esc(pick.date)+' · '+esc(pick.league)+'<br><b>'+esc(pick.match)+'</b></td><td>'+esc(pick.score)+(pick.ht?' ('+esc(pick.ht)+')':'')+'</td>'
        +'<td>'+(pick.price?bpFormatOdds(pick.price):'—')+'</td><td>'+(pick.realOdds?bpFormatOdds(pick.realOdds):'—')+'</td>'
        +'<td>'+(pick.value===null?'—':fmtSignedPct(pick.value))+'</td>'
        +'<td class="'+(pick.hit?'bp-pos':'bp-neg')+'">'+(pick.hit?'✓ ':'✗ ')+pick.profit.toFixed(2)+' €</td></tr>').join('')
-     +'</table></div>';
+     +'</table></div>'
+     +'<h4 style="margin-top:18px">Rentabilidad por equipo · ligas seleccionadas</h4>'
+     +'<p class="detail-note">Calculada con las apuestas que cumple el sistema antes de quitar equipos. Cada apuesta cuenta para el local en casa y para el visitante fuera. Al quitar o poner un equipo se vuelve a probar el sistema y se actualizan histórico y próximos 5 días.</p>'
+     +'<div class="form-grid"><div class="field"><label>Buscar equipo o liga</label><input id="bpBtTeamSearch" placeholder="Ej. Sevilla" oninput="bpBtRenderTeamTable()"></div>'
+     +'<div class="field"><label>Ordenar por</label><select id="bpBtTeamSort" onchange="bpBtRenderTeamTable()"><option value="yield">Rentabilidad en ambas</option><option value="profit">Beneficio en ambas</option><option value="bets">Apuestas en ambas</option><option value="team">Nombre</option></select></div></div>'
+     +'<div id="bpBtTeamTable" style="margin-top:10px"></div>';
     bpDrawBankroll(d.bankroll||[]);
+    bpBtRenderTeamTable();
+    bpBtRenderExcludedBox();
   }catch(e){out.innerHTML='<span class="bad">'+esc(e.message)+'</span>';}
 }
 function bpDrawBankroll(series){
