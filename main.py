@@ -1444,12 +1444,12 @@ def _parse_scoremer_live(raw, url):
     lines = _scoremer_lines(raw)
     home = away = ""
     for line in lines[:100]:
-        m = re.search(r"Live (?:data|scores) of (.+?) vs (.+?)(?: on \d{4}/| - Scoremer|$)", line, re.I)
+        m = re.search(r"(?:Live (?:data|scores) of|Datos en vivo de|Resultados en directo de|Marcadores en vivo de|Puntuaciones en vivo de) (.+?) vs (.+?)(?: on \d{4}/| el \d{4}/| - Scoremer|$)", line, re.I)
         if m:
             home, away = m.group(1).strip(), m.group(2).strip()
             break
     if not home:
-        m = re.search(r"Live (?:data|scores) of (.+?) vs (.+?)(?: on \d{4}/| - Scoremer)", " ".join(lines[:30]), re.I)
+        m = re.search(r"(?:Live (?:data|scores) of|Datos en vivo de|Resultados en directo de|Marcadores en vivo de|Puntuaciones en vivo de) (.+?) vs (.+?)(?: on \d{4}/| el \d{4}/| - Scoremer)", " ".join(lines[:30]), re.I)
         if m:
             home, away = m.group(1).strip(), m.group(2).strip()
 
@@ -1460,7 +1460,7 @@ def _parse_scoremer_live(raw, url):
         if not re.fullmatch(r"\d+", lines[i]):
             continue
         st = lines[i + 1]
-        if not re.fullmatch(r"(FT|HT|Full Time|Half Time|Live|\d+(?:\+\d+)?'?)", st, re.I):
+        if not re.fullmatch(r"(FT|HT|Full Time|Half Time|Live|Final|Descanso|En vivo|\d+(?:\+\d+)?'?)", st, re.I):
             continue
         pairs = []
         j = i + 2
@@ -1491,11 +1491,13 @@ def _parse_scoremer_live(raw, url):
     max_minute_value = -1
     max_minute_label = ""
     for line in lines:
-        m = re.search(r"(\d+(?:\+\d+)?)'\s*[-~]\s*(?:\d+(?:st|nd|rd|th)\s+)?(Corner|Yellow Card|Red Card|Goal)\b(.*)$", line, re.I)
+        m = re.search(r"(\d+(?:\+\d+)?)'\s*[-~]\s*(?:\d+(?:st|nd|rd|th|º|°)\s+)?(Corner|Yellow Card|Red Card|Goal|Córner|Corner|Tarjeta amarilla|Tarjeta roja|Gol)\b(.*)$", line, re.I)
         if not m:
             continue
         minute_label = m.group(1)
-        kind = " ".join(w.capitalize() for w in m.group(2).split())
+        kind_raw = m.group(2).lower()
+        kind = {"córner": "Corner", "corner": "Corner", "tarjeta amarilla": "Yellow Card",
+                "tarjeta roja": "Red Card", "gol": "Goal"}.get(kind_raw, " ".join(w.capitalize() for w in m.group(2).split()))
         rest = m.group(3) or ""
         team_match = re.search(r"\(([^)]+)\)", rest)
         team = (team_match.group(1) if team_match else re.sub(r"^\s*[-~]+\s*", "", rest)).strip(" -~()")
@@ -1520,40 +1522,43 @@ def _parse_scoremer_live(raw, url):
         reds = (counts["Red Card"]["home"], counts["Red Card"]["away"])
 
     joined = " ".join(lines)
-    def stat_pair(label):
+    def stat_pair(label, aliases=None):
         def num(v):
             f = float(str(v).replace("%", ""))
             return int(f) if f.is_integer() else f
-        for line in lines:
-            m = re.fullmatch(r"(\d+(?:\.\d+)?)%?\s+" + label + r"\s+(\d+(?:\.\d+)?)%?", line.strip(), re.I)
-            if m:
-                return (num(m.group(1)), num(m.group(2)))
-        label_norm = re.sub(r"\\s+", " ", label).lower()
+        patterns = [label] + [re.escape(x).replace(r"\ ", r"\s+") for x in (aliases or [])]
+        for pattern in patterns:
+            for line in lines:
+                m = re.fullmatch(r"(\d+(?:\.\d+)?)%?\s+" + pattern + r"\s+(\d+(?:\.\d+)?)%?", line.strip(), re.I)
+                if m:
+                    return (num(m.group(1)), num(m.group(2)))
+        labels = [re.sub(r"\\s+", " ", x).lower() for x in ([label] + list(aliases or []))]
         for idx, line in enumerate(lines[:-2]):
-            if line.strip().lower() != label_norm:
+            if line.strip().lower() not in labels:
                 continue
             a, b = lines[idx + 1].strip(), lines[idx + 2].strip()
             if re.fullmatch(r"\d+(?:\.\d+)?%?", a) and re.fullmatch(r"\d+(?:\.\d+)?%?", b):
                 return (num(a), num(b))
-        m = re.search(r"(\d+(?:\.\d+)?)%?\s+" + label + r"\s+(\d+(?:\.\d+)?)%?", joined, re.I)
-        if m:
-            return (num(m.group(1)), num(m.group(2)))
+        for pattern in patterns:
+            m = re.search(r"(\d+(?:\.\d+)?)%?\s+" + pattern + r"\s+(\d+(?:\.\d+)?)%?", joined, re.I)
+            if m:
+                return (num(m.group(1)), num(m.group(2)))
         return (None, None)
 
-    dangerous = stat_pair("Dangerous Attacks")
-    attacks = stat_pair("Attacks")
-    possession = stat_pair("Possession")
-    on_target = stat_pair("On Target")
-    off_target = stat_pair("Off Target")
-    xg = stat_pair("Expected Goals")
+    dangerous = stat_pair(r"Dangerous\s+Attacks", ["Dangerous Attacks", "Ataques peligrosos"])
+    attacks = stat_pair("Attacks", ["Attacks", "Ataques"])
+    possession = stat_pair("Possession", ["Possession", "Posesión", "Posesion"])
+    on_target = stat_pair(r"On\s+Target", ["On Target", "A puerta", "Tiros a puerta", "Remates a puerta"])
+    off_target = stat_pair(r"Off\s+Target", ["Off Target", "Fuera", "Tiros fuera", "Remates fuera"])
+    xg = stat_pair(r"Expected\s+Goals", ["Expected Goals", "Goles esperados"])
     if xg[0] is None:
-        xg = stat_pair("xG")
+        xg = stat_pair("xG", ["xG"])
 
     if re.fullmatch(r"\d+(?:\+\d+)?'?", status or ""):
         minute = status.rstrip("'")
-    elif status.upper() == "HT" or status.lower() == "half time":
+    elif status.upper() == "HT" or status.lower() in ("half time", "descanso"):
         minute = "45"
-    elif status.upper() == "FT" or status.lower() == "full time":
+    elif status.upper() == "FT" or status.lower() in ("full time", "final"):
         minute = max_minute_label or "90"
         status = "FT"
     else:
@@ -1585,16 +1590,26 @@ async def scoremer_live(request: Request, url: str = "", force: int = 0):
     match_id = _scoremer_match_id(url)
     if not match_id:
         raise HTTPException(status_code=400, detail="No veo el número del partido en ese enlace. Abre el partido en Scoremer, copia la dirección completa de arriba y pégala aquí.")
-    cache_key = "scoremer-live:v41:" + match_id
+    cache_key = "scoremer-live:v42:" + match_id
     if not force:
         hit = cache_get(cache_key, 45)
         if hit:
             return hit
-    candidates = [
+    pasted = str(url or "").strip()
+    candidates = []
+    if re.match(r"https?://([^/]+\.)?scoremer\.com/", pasted, re.I):
+        candidates.append(pasted.split()[0])
+    candidates += [
+        "https://www.scoremer.com/es/match_live/" + match_id,
         "https://www.scoremer.com/match_live/" + match_id,
+        "https://scoremer.com/es/match_live/" + match_id,
         "https://scoremer.com/match_live/" + match_id,
+        "https://lv.scoremer.com/es/match_live/" + match_id,
         "https://lv.scoremer.com/match_live/" + match_id,
+        "https://r.jina.ai/http://www.scoremer.com/match_live/" + match_id,
+        "https://r.jina.ai/http://www.scoremer.com/es/match_live/" + match_id,
     ]
+    candidates = list(dict.fromkeys(candidates))
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -1631,11 +1646,27 @@ async def scoremer_live(request: Request, url: str = "", force: int = 0):
         detail = "Scoremer no ha dejado leer ese partido desde el servidor"
         if errors:
             detail += " (" + ", ".join(dict.fromkeys(errors)) + ")"
-        detail += ". Comprueba que el enlace abre el partido en tu navegador; si abre, copia los datos en Ritmo manual o mándame captura del error."
+        detail += ". Usa el cajón de abajo: abre el partido en Scoremer, pulsa Ctrl+A, Ctrl+C y pega el texto en la app."
         raise HTTPException(status_code=502, detail=detail)
     out = {"source": "scoremer", "age_seconds": 0, "data": parsed}
     cache_set(cache_key, out)
     return out
+
+@app.post("/api/scoremer-parse")
+async def scoremer_parse(request: Request):
+    require_auth(request)
+    try:
+        payload = await request.json()
+    except Exception:
+        payload = {}
+    text = str((payload or {}).get("text") or "")
+    url = str((payload or {}).get("url") or "")
+    if len(text.strip()) < 80:
+        raise HTTPException(status_code=400, detail="Pega el texto completo de la ficha de Scoremer: en el partido pulsa Ctrl+A y Ctrl+C.")
+    parsed = _parse_scoremer_live(text[:300000], url)
+    if not parsed.get("found"):
+        raise HTTPException(status_code=400, detail="No he podido leer ese texto. Asegúrate de copiar toda la página del partido, no solo el enlace.")
+    return {"source": "scoremer-text", "age_seconds": 0, "data": parsed}
 
 @app.get("/api/predictions")
 async def predictions(request: Request, fixture: int, force: int = 0):
@@ -8393,7 +8424,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 .bp-strip{display:flex;flex-wrap:wrap;gap:7px;margin-top:9px}
 .bp-strip span{background:#0b1930;border:1px solid #22385e;border-radius:999px;padding:6px 10px;font-size:13px}
 </style></head><body>
-<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Futuros · Directo · Sistemas</span></div></div><div class="version">Versión 41</div></header>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Futuros · Directo · Sistemas</span></div></div><div class="version">Versión 42</div></header>
 <nav class="side-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
@@ -8541,7 +8572,12 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <p class="muted" id="liveCalcMatch">Ejemplo cargado. Cambia los números y se recalcula solo.</p>
 <div class="search-row" style="margin:12px 0"><input id="scoremerUrl" placeholder="Pega el enlace completo del partido de Scoremer"><button class="primary" onclick="importScoremer()">Importar Scoremer</button></div>
 <div class="external-links"><a class="source-link" href="https://lv.scoremer.com" target="_blank" rel="noopener">Abrir Scoremer directo</a><a class="source-link" href="https://lv.scoremer.com/corner" target="_blank" rel="noopener">Córners Scoremer</a></div>
-<p class="detail-note">Abre el partido en Scoremer, copia la dirección completa de arriba y pégala aquí. Acepta enlaces de www.scoremer.com y lv.scoremer.com. Si Scoremer bloquea la IP del servidor, copia los números en Ritmo manual.</p>
+<p class="detail-note">Abre el partido en Scoremer, copia la dirección completa de arriba y pégala aquí. Acepta enlaces de www.scoremer.com y lv.scoremer.com.</p>
+<details class="league-picker" id="scoremerTextBox" open><summary>Si da HTTP 403: pegar texto de Scoremer</summary>
+<p class="detail-note">En la pestaña del partido de Scoremer pulsa <b>Ctrl+A</b> y luego <b>Ctrl+C</b>. Vuelve aquí, pega con <b>Ctrl+V</b> en este cajón y pulsa <b>Leer texto pegado</b>. Así los datos salen de tu navegador y Scoremer no puede bloquear al servidor.</p>
+<textarea id="scoremerText" rows="5" style="width:100%;box-sizing:border-box" placeholder="Pega aquí todo el texto copiado de la ficha de Scoremer"></textarea>
+<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px"><button class="primary" onclick="importScoremerText()">Leer texto pegado</button><button class="ghost" onclick="document.getElementById('scoremerText').value=''">Borrar texto</button></div>
+</details>
 <div class="form-grid" style="margin:12px 0">
 <div class="field"><label>Equipo local</label><input id="liveCalcHomeTeam" placeholder="Ej. Sevilla"></div>
 <div class="field"><label>Equipo visitante</label><input id="liveCalcAwayTeam" placeholder="Ej. Real Betis"></div>
@@ -8704,7 +8740,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
 <div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100" onchange="setBank(this.value)"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
 <div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas con partidos en 36 h (preflight gratuito) y el radar OddsPapi Bet365.es vs Pinnacle. 2. Elige 8 candidatos mezclando principales y resto de ligas, comprueba mínimo 4 a fondo y, si no salen 3 picks con probabilidad calibrada del 65% o más, sigue hasta 8. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula modelo propio por mercado con forma ponderada, xG real en ligas top cuando responde o xG estimado por tiros, estadísticas StatsHub MCP de goles, córners, tarjetas, tiros y faltas si está conectado (web pública de respaldo), alineaciones previstas StatsHub y confirmadas Sofascore/API-Football, bajas/dudosos y árbitro con histórico si existe. 5. Mezcla mercado y modelo en una probabilidad calibrada y ordena solo picks sin 1X2 con calibrada ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Escaneos programados V29</b><div class="muted">En Alarmas puedes fijar horas. El servidor revisa ligas con partidos en 36 h sin pagar las vacías, comprueba 6 candidatos con los 5 mercados, suma el radar OddsPapi gratis y guarda alertas nuevas sin repetir la misma. Ritmo mensual para no quemar Odds API. Si Render gratuito duerme, recupera el escaneo al despertar dentro de 3 h.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
-<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 41 arregla el importador de Scoremer: acepta los dos formatos de ficha, enlaces www y lv, texto pegado alrededor del enlace y rellena ataques, ataques peligrosos, tiros, tiros a puerta y posesión. La V40 añade ritmo manual en la calculadora en directo: ataques, ataques peligrosos, tiros, tiros a puerta y posesión por equipo, clasificación automática cerrado, normal o ida y vuelta y ajuste en gol, córners, tarjetas, próximo gol y resultado final. La V39 pinta en Inicio y Prepartido el listado real de mercados OddsDirect revisados en los partidos de los picks diarios: agregado por mercado y detalle por partido, con selecciones, estado modelado o revisado sin modelo completo y 1X2 marcado como excluido. La V38 integra OddsDirect en picks diarios y alertas: recorre todos los mercados que devuelva Bet365.com, sin 1X2, los modela con StatsHub de equipo y jugador, descuenta el margen completo y exige calibrada ≥65%, mercado ≥58%, value ≥3% y cuota 1,10-2,10. La cuota se confirma en bet365.es. La V37 integra futuros de temporada Odds-API.io: todos los mercados season que devuelva la API, equipos y jugadores, consenso sin margen, mejor cuota española, guardado en seguimiento y liquidación por resultados. Sobre la V36 con la suite tipo BetPractice (perfiles, cuota real, PPP, rachas, explorador Market Analysis/NextGoal/Head2Head, backtesting, comunidad y alarmas generales) sobre la V35. Prueba OddsDirect por pasos con peticiones ligeras, timeout largo y diagnóstico del paso que falla. OddsDirect en modo prueba para contrastar cuotas Bet365 .com contra bet365.es antes de usarlas en picks. Cobertura real: escáner con todas las ligas activas que devuelva la API y partidos en 48 h, radar OddsPapi con relleno de catálogo hasta 9 ligas, conteo honesto de errores y extra desactivadas, StatsHub con guardado permanente cifrado, FootballOdds demo desactivado y ritmo mensual de créditos. Calculadora en directo con histórico de equipos, rangos de probabilidad y fiabilidad según el contexto. Scoremer como fuente de directo por enlace del partido para rellenar minuto, marcador, córners, tarjetas, rojas y tiros a puerta. Calculadora en directo con minuto, marcador, córners y tarjetas. Picks del día y alertas revisando todas las ligas activas. StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
+<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 42 soluciona el HTTP 403 de Scoremer probando enlace exacto, ruta /es/ y lector alternativo, y añade cajón para pegar el texto completo de la ficha con Ctrl+A, Ctrl+C y Ctrl+V. La V41 arregla el importador de Scoremer: acepta los dos formatos de ficha, enlaces www y lv, texto pegado alrededor del enlace y rellena ataques, ataques peligrosos, tiros, tiros a puerta y posesión. La V40 añade ritmo manual en la calculadora en directo: ataques, ataques peligrosos, tiros, tiros a puerta y posesión por equipo, clasificación automática cerrado, normal o ida y vuelta y ajuste en gol, córners, tarjetas, próximo gol y resultado final. La V39 pinta en Inicio y Prepartido el listado real de mercados OddsDirect revisados en los partidos de los picks diarios: agregado por mercado y detalle por partido, con selecciones, estado modelado o revisado sin modelo completo y 1X2 marcado como excluido. La V38 integra OddsDirect en picks diarios y alertas: recorre todos los mercados que devuelva Bet365.com, sin 1X2, los modela con StatsHub de equipo y jugador, descuenta el margen completo y exige calibrada ≥65%, mercado ≥58%, value ≥3% y cuota 1,10-2,10. La cuota se confirma en bet365.es. La V37 integra futuros de temporada Odds-API.io: todos los mercados season que devuelva la API, equipos y jugadores, consenso sin margen, mejor cuota española, guardado en seguimiento y liquidación por resultados. Sobre la V36 con la suite tipo BetPractice (perfiles, cuota real, PPP, rachas, explorador Market Analysis/NextGoal/Head2Head, backtesting, comunidad y alarmas generales) sobre la V35. Prueba OddsDirect por pasos con peticiones ligeras, timeout largo y diagnóstico del paso que falla. OddsDirect en modo prueba para contrastar cuotas Bet365 .com contra bet365.es antes de usarlas en picks. Cobertura real: escáner con todas las ligas activas que devuelva la API y partidos en 48 h, radar OddsPapi con relleno de catálogo hasta 9 ligas, conteo honesto de errores y extra desactivadas, StatsHub con guardado permanente cifrado, FootballOdds demo desactivado y ritmo mensual de créditos. Calculadora en directo con histórico de equipos, rangos de probabilidad y fiabilidad según el contexto. Scoremer como fuente de directo por enlace del partido para rellenar minuto, marcador, córners, tarjetas, rojas y tiros a puerta. Calculadora en directo con minuto, marcador, córners y tarjetas. Picks del día y alertas revisando todas las ligas activas. StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
 </section>
 </main>
 <nav class="bottom-nav">
@@ -8804,7 +8840,7 @@ async function loadStatus(test=0){
         return '<div class="line-detail"><b>OddsDirect Bet365 .com</b><div>'+(v.configured?'<span class="ok">configurada</span>':'<span class="bad">sin clave</span>')+' · uso local '+v.usage+'/'+v.cap+(v.remainingReal!==null&&v.remainingReal!==undefined?' · <b>restantes reales '+v.remainingReal+'</b>':'')+(v.test?' · prueba: '+esc(v.test):'')+'</div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"><button class="ghost" id="oddsDirectBtn" onclick="loadOddsDirectSample()">Probar OddsDirect</button></div><div class="muted">V40: alimenta picks diarios y alertas con todos los mercados modelables, sin 1X2. Este botón enseña una muestra y el listado bruto por partido. Confirma la cuota en bet365.es. Clave en Render: ODDS_DIRECT_KEY.</div><div id="oddsDirectSample" style="margin-top:8px;overflow-wrap:anywhere"></div></div>';
       }
       if(k==='scoremer'){
-        return '<div class="line-detail"><b>Scoremer directo</b><div><span class="ok">sin clave</span> · importador por enlace del partido en Directo</div><div class="muted">No hay API pública: pega el enlace del partido y rellena la calculadora. Puede bloquear la IP del servidor; en ese caso abre Scoremer y copia los números.</div></div>';
+        return '<div class="line-detail"><b>Scoremer directo</b><div><span class="ok">sin clave</span> · importador por enlace del partido en Directo</div><div class="muted">No hay API pública: pega el enlace del partido y rellena la calculadora. Si bloquea la IP del servidor con HTTP 403, pega el texto completo de la ficha en el cajón de Directo.</div></div>';
       }
       return '<div>'+esc(k)+': '+(v.suspended?'<span class="bad">suspendida · ignorada</span>':v.demo?'<span class="bad">demo · no se usa</span>':v.configured?'<span class="ok">configurada</span>':'<span class="bad">sin clave</span>')+' · uso local '+v.usage+'/'+v.cap+(v.remainingReal!==null&&v.remainingReal!==undefined?' · <b>restantes reales '+v.remainingReal+'</b>':'')+(v.test?' · prueba: '+esc(v.test):'')+'</div>';
     }).join('');
@@ -9174,18 +9210,9 @@ function resetLiveCalc(){
   calculateLive();
 }
 
-async function importScoremer(){
-  const input=document.getElementById('scoremerUrl');
+function applyScoremerData(d){
   const label=document.getElementById('liveCalcMatch');
-  const raw=(input?.value||'').trim();
-  const urlMatch=raw.match(/https?:\/\/[^\s]+/i);
-  const value=urlMatch?urlMatch[0]:raw;
-  if(!value){if(label)label.textContent='Pega primero el enlace completo del partido de Scoremer.';return;}
-  if(label)label.textContent='Leyendo Scoremer…';
-  try{
-    const res=await api('/api/scoremer-live?force=1&url='+encodeURIComponent(value));
-    const d=res.data||{};
-    const set=(id,v)=>{const el=document.getElementById(id);if(el)el.value=(v===null||v===undefined?'':v);};
+  const set=(id,v)=>{const el=document.getElementById(id);if(el)el.value=(v===null||v===undefined?'':v);};
     set('liveCalcMinute',d.minute||'');
     set('liveCalcHomeGoals',d.homeGoals??0);set('liveCalcAwayGoals',d.awayGoals??0);
     set('liveCalcHomeCorners',d.homeCorners??0);set('liveCalcAwayCorners',d.awayCorners??0);
@@ -9207,9 +9234,39 @@ async function importScoremer(){
       if(d.xgHome!==null&&d.xgHome!==undefined)extra+=' · xG '+d.xgHome+'-'+d.xgAway;
       label.textContent=(d.home||'Local')+' - '+(d.away||'Visitante')+' · Scoremer '+(d.status||'')+extra;
     }
-    calculateLive();
-    document.getElementById('liveCalcPanel')?.scrollIntoView({behavior:'smooth',block:'start'});
-    loadLiveContext(d.home||'',d.away||'','');
+  calculateLive();
+  document.getElementById('liveCalcPanel')?.scrollIntoView({behavior:'smooth',block:'start'});
+  loadLiveContext(d.home||'',d.away||'','');
+}
+async function importScoremer(){
+  const input=document.getElementById('scoremerUrl');
+  const label=document.getElementById('liveCalcMatch');
+  const raw=(input?.value||'').trim();
+  const urlMatch=raw.match(/https?:\/\/[^\s]+/i);
+  const value=urlMatch?urlMatch[0]:raw;
+  if(!value){if(label)label.textContent='Pega primero el enlace completo del partido de Scoremer.';return;}
+  if(label)label.textContent='Leyendo Scoremer…';
+  try{
+    const res=await api('/api/scoremer-live?force=1&url='+encodeURIComponent(value));
+    applyScoremerData(res.data||{});
+  }catch(e){
+    if(label)label.textContent='Scoremer: '+e.message;
+    const box=document.getElementById('scoremerTextBox');
+    if(box){box.open=true;box.scrollIntoView({behavior:'smooth',block:'center'});}
+  }
+}
+async function importScoremerText(){
+  const label=document.getElementById('liveCalcMatch');
+  const text=document.getElementById('scoremerText')?.value||'';
+  const url=document.getElementById('scoremerUrl')?.value||'';
+  if(text.trim().length<80){
+    if(label)label.textContent='Pega el texto completo de Scoremer: en el partido pulsa Ctrl+A, Ctrl+C y aquí Ctrl+V.';
+    return;
+  }
+  if(label)label.textContent='Leyendo texto de Scoremer…';
+  try{
+    const res=await api('/api/scoremer-parse',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({text,url})});
+    applyScoremerData(res.data||{});
   }catch(e){
     if(label)label.textContent='Scoremer: '+e.message;
   }
