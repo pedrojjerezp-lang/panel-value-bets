@@ -633,7 +633,7 @@ async def oddsdirect_sample(request: Request, force: int = 0):
                 "elapsedSeconds": round(time.time() - started, 1),
                 "usage": usage_count("oddsDirect"), "cap": CAPS["oddsDirect"],
                 "remainingReal": quota.get("remaining"),
-                "note": "V39: todos los mercados OddsDirect alimentan picks diarios y alertas, sin 1X2. El listado de mercados revisados se ve en Inicio y Prepartido. Confirma siempre la cuota exacta en bet365.es."}
+                "note": "V40: todos los mercados OddsDirect alimentan picks diarios y alertas, sin 1X2. El listado de mercados revisados se ve en Inicio y Prepartido. Confirma siempre la cuota exacta en bet365.es."}
     except HTTPException as e:
         return {"configured": True, "error": e.detail, "steps": steps,
                 "usage": usage_count("oddsDirect"), "cap": CAPS["oddsDirect"]}
@@ -8326,7 +8326,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 .bp-strip{display:flex;flex-wrap:wrap;gap:7px;margin-top:9px}
 .bp-strip span{background:#0b1930;border:1px solid #22385e;border-radius:999px;padding:6px 10px;font-size:13px}
 </style></head><body>
-<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Futuros · Directo · Sistemas</span></div></div><div class="version">Versión 39</div></header>
+<header class="topbar"><div class="brand"><div class="logo">V</div><div><b>Value Studio</b><span>Prepartido · Futuros · Directo · Sistemas</span></div></div><div class="version">Versión 40</div></header>
 <nav class="side-nav">
 <button data-nav="inicio" class="active" onclick="showScreen('inicio')">⌂&nbsp; Inicio</button>
 <button data-nav="prepartido" onclick="showScreen('prepartido')">▦&nbsp; Prepartido</button>
@@ -8493,6 +8493,22 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="field"><label>Rojas local</label><input id="liveCalcHomeReds" type="number" min="0" max="4" step="1" value="0" oninput="calculateLive()"></div>
 <div class="field"><label>Rojas visitante</label><input id="liveCalcAwayReds" type="number" min="0" max="4" step="1" value="0" oninput="calculateLive()"></div>
 </div>
+<div class="line-detail" style="margin:12px 0">
+<h4 style="margin:0 0 6px">Ritmo manual del partido</h4>
+<p class="detail-note" style="margin-top:0">Opcional, pero muy recomendable. Pon los datos tal como salgan en tu casa o en Scoremer. La app decide sola si es <b>cerrado</b>, <b>normal</b> o <b>ida y vuelta</b> y ajusta gol, córners, tarjetas, próximo gol y resultado final.</p>
+<div class="form-grid live-form">
+<div class="field"><label>Ataques local</label><input id="liveCalcHomeAttacks" type="number" min="0" max="250" step="1" placeholder="Opcional" oninput="calculateLive()"></div>
+<div class="field"><label>Ataques visitante</label><input id="liveCalcAwayAttacks" type="number" min="0" max="250" step="1" placeholder="Opcional" oninput="calculateLive()"></div>
+<div class="field"><label>Ataques peligrosos local</label><input id="liveCalcHomeDangerous" type="number" min="0" max="150" step="1" placeholder="Opcional" oninput="calculateLive()"></div>
+<div class="field"><label>Ataques peligrosos visitante</label><input id="liveCalcAwayDangerous" type="number" min="0" max="150" step="1" placeholder="Opcional" oninput="calculateLive()"></div>
+<div class="field"><label>Tiros local</label><input id="liveCalcHomeShots" type="number" min="0" max="60" step="1" placeholder="Opcional" oninput="calculateLive()"></div>
+<div class="field"><label>Tiros visitante</label><input id="liveCalcAwayShots" type="number" min="0" max="60" step="1" placeholder="Opcional" oninput="calculateLive()"></div>
+<div class="field"><label>Tiros a puerta local</label><input id="liveCalcHomeShotsOn" type="number" min="0" max="40" step="1" placeholder="Opcional" oninput="calculateLive()"></div>
+<div class="field"><label>Tiros a puerta visitante</label><input id="liveCalcAwayShotsOn" type="number" min="0" max="40" step="1" placeholder="Opcional" oninput="calculateLive()"></div>
+<div class="field"><label>Posesión local %</label><input id="liveCalcHomePossession" type="number" min="0" max="100" step="1" placeholder="Ej. 58" oninput="calculateLive()"></div>
+<div class="field"><label>Posesión visitante %</label><input id="liveCalcAwayPossession" type="number" min="0" max="100" step="1" placeholder="Ej. 42" oninput="calculateLive()"></div>
+</div>
+</div>
 <div class="form-grid" style="margin:12px 0">
 <div class="field"><label>Cuota real otro gol (tu casa)</label><input id="liveOddsGoal" type="number" step="0.01" placeholder="Ej. 1.85" oninput="calculateLive()"></div>
 <div class="field"><label>Cuota real otro córner</label><input id="liveOddsCorner" type="number" step="0.01" placeholder="Ej. 1.70" oninput="calculateLive()"></div>
@@ -8507,11 +8523,11 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="field"><label>Tiros a puerta total</label><input id="liveCalcShotsOn" type="number" min="0" max="40" step="1" placeholder="Opcional" oninput="calculateLive()"></div>
 <div class="field"><label>Faltas total</label><input id="liveCalcFouls" type="number" min="0" max="60" step="1" placeholder="Opcional" oninput="calculateLive()"></div>
 </div>
-<p class="detail-note">Si antes del partido el Over 2.5 estaba muy bajo, sube goles esperados a 2,9-3,2. Si era partido de pocos goles, baja a 2,1-2,4. Tiros a puerta y faltas son opcionales, pero afinan gol y tarjetas.</p>
+<p class="detail-note">Si antes del partido el Over 2.5 estaba muy bajo, sube goles esperados a 2,9-3,2. Si era partido de pocos goles, baja a 2,1-2,4. El tiros a puerta total solo hace falta si no has puesto tiros a puerta por equipo arriba. Las faltas afinan tarjetas.</p>
 </details>
 <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:14px"><button class="primary" onclick="calculateLive()">Calcular probabilidades</button><button class="ghost" onclick="resetLiveCalc()">Limpiar</button></div>
 <div id="liveCalcOut"></div>
-<p class="detail-note">Cuota justa = 1 / probabilidad. Si en directo la casa paga más que la cuota justa, según este modelo hay value; si paga menos, no. El cálculo mezcla el ritmo esperado con lo que ya ha pasado: minuto, marcador, córners, tarjetas, rojas y, si los pones, tiros a puerta y faltas. El rango es orientativo: sin histórico de equipos es ancho a propósito, porque el decimal exacto sería falsa precisión.</p>
+<p class="detail-note">Cuota justa = 1 / probabilidad. Si en directo la casa paga más que la cuota justa, según este modelo hay value; si paga menos, no. El cálculo mezcla el ritmo esperado con lo que ya ha pasado: minuto, marcador, córners, tarjetas, rojas, faltas y el ritmo manual: ataques, ataques peligrosos, tiros, tiros a puerta y posesión por equipo. El rango es orientativo: sin histórico de equipos es ancho a propósito, porque el decimal exacto sería falsa precisión.</p>
 </div>
 <div class="panel">
 <div class="segmented" style="margin-bottom:12px"><button id="liveTab" class="active" onclick="openLive()">En directo</button><button id="fixturesTab" onclick="openFixtures()">Próximos</button></div>
@@ -8621,7 +8637,7 @@ table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:8px;borde
 <div class="panel"><h3>Clasificación</h3><div class="league-actions"><select id="code"><option value="PD">LaLiga</option><option value="PL">Premier League</option><option value="SA">Serie A</option><option value="BL1">Bundesliga</option><option value="FL1">Ligue 1</option><option value="CL">Champions League</option><option value="DED">Eredivisie</option><option value="PPL">Portugal</option><option value="ELC">Championship</option><option value="BSA">Brasil</option></select><button onclick="loadStandings()">Cargar</button></div><div id="standings"></div></div>
 <div class="panel"><h3>Calculadora value</h3><div class="form-grid"><div class="field"><label>Probabilidad %</label><input id="prob" type="number" step="0.1" placeholder="Ej. 55"></div><div class="field"><label>Cuota</label><input id="price" type="number" step="0.01" placeholder="Ej. 2.00"></div><div class="field"><label>Bank €</label><input id="bank" type="number" step="1" placeholder="Ej. 100" onchange="setBank(this.value)"></div></div><button class="primary big-btn" onclick="calc()">Calcular</button><div id="calcOut" style="margin-top:12px"></div></div>
 <div class="panel"><h3>Motor automático</h3><div class="line-detail"><b>Al abrir la app</b><div class="muted">Si los picks de hoy no están hechos, se lanzan solos una vez al día. No tienes que entrar en ninguna web.</div></div><div class="line-detail"><b>Qué hace solo</b><div class="muted">1. Revisa ligas con partidos en 36 h (preflight gratuito) y el radar OddsPapi Bet365.es vs Pinnacle. 2. Elige 8 candidatos mezclando principales y resto de ligas, comprueba mínimo 4 a fondo y, si no salen 3 picks con probabilidad calibrada del 65% o más, sigue hasta 8. 3. Comprueba goles, ambos marcan, hándicap, córners y tarjetas. 4. Calcula modelo propio por mercado con forma ponderada, xG real en ligas top cuando responde o xG estimado por tiros, estadísticas StatsHub MCP de goles, córners, tarjetas, tiros y faltas si está conectado (web pública de respaldo), alineaciones previstas StatsHub y confirmadas Sofascore/API-Football, bajas/dudosos y árbitro con histórico si existe. 5. Mezcla mercado y modelo en una probabilidad calibrada y ordena solo picks sin 1X2 con calibrada ≥65%, evitando repetir partido, equipos y mercados muy parecidos. 6. Te dice cuota mínima, frescura y stake prudente. 7. Registra los picks en seguimiento, captura el cierre si abres cerca del partido y liquida el resultado solo.</div></div><div class="line-detail"><b>Escaneos programados V29</b><div class="muted">En Alarmas puedes fijar horas. El servidor revisa ligas con partidos en 36 h sin pagar las vacías, comprueba 6 candidatos con los 5 mercados, suma el radar OddsPapi gratis y guarda alertas nuevas sin repetir la misma. Ritmo mensual para no quemar Odds API. Si Render gratuito duerme, recupera el escaneo al despertar dentro de 3 h.</div></div><div class="line-detail"><b>Créditos</b><div class="muted">Usa caché para no repetir llamadas. Actualizar a mano puede gastar créditos otra vez si la caché ha caducado.</div></div></div>
-<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 39 pinta en Inicio y Prepartido el listado real de mercados OddsDirect revisados en los partidos de los picks diarios: agregado por mercado y detalle por partido, con selecciones, estado modelado o revisado sin modelo completo y 1X2 marcado como excluido. La V38 integra OddsDirect en picks diarios y alertas: recorre todos los mercados que devuelva Bet365.com, sin 1X2, los modela con StatsHub de equipo y jugador, descuenta el margen completo y exige calibrada ≥65%, mercado ≥58%, value ≥3% y cuota 1,10-2,10. La cuota se confirma en bet365.es. La V37 integra futuros de temporada Odds-API.io: todos los mercados season que devuelva la API, equipos y jugadores, consenso sin margen, mejor cuota española, guardado en seguimiento y liquidación por resultados. Sobre la V36 con la suite tipo BetPractice (perfiles, cuota real, PPP, rachas, explorador Market Analysis/NextGoal/Head2Head, backtesting, comunidad y alarmas generales) sobre la V35. Prueba OddsDirect por pasos con peticiones ligeras, timeout largo y diagnóstico del paso que falla. OddsDirect en modo prueba para contrastar cuotas Bet365 .com contra bet365.es antes de usarlas en picks. Cobertura real: escáner con todas las ligas activas que devuelva la API y partidos en 48 h, radar OddsPapi con relleno de catálogo hasta 9 ligas, conteo honesto de errores y extra desactivadas, StatsHub con guardado permanente cifrado, FootballOdds demo desactivado y ritmo mensual de créditos. Calculadora en directo con histórico de equipos, rangos de probabilidad y fiabilidad según el contexto. Scoremer como fuente de directo por enlace del partido para rellenar minuto, marcador, córners, tarjetas, rojas y tiros a puerta. Calculadora en directo con minuto, marcador, córners y tarjetas. Picks del día y alertas revisando todas las ligas activas. StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
+<div class="panel"><details id="connectionsDetails"><summary>Ajustes y conexiones</summary><div id="statshubMsg" style="margin:12px 0"></div><div id="status" style="margin:12px 0">Cargando…</div><button class="ghost" onclick="loadStatus(1)">Probar conexiones</button><p class="muted">Versión 40 añade ritmo manual en la calculadora en directo: ataques, ataques peligrosos, tiros, tiros a puerta y posesión por equipo, clasificación automática cerrado, normal o ida y vuelta y ajuste en gol, córners, tarjetas, próximo gol y resultado final. La V39 pinta en Inicio y Prepartido el listado real de mercados OddsDirect revisados en los partidos de los picks diarios: agregado por mercado y detalle por partido, con selecciones, estado modelado o revisado sin modelo completo y 1X2 marcado como excluido. La V38 integra OddsDirect en picks diarios y alertas: recorre todos los mercados que devuelva Bet365.com, sin 1X2, los modela con StatsHub de equipo y jugador, descuenta el margen completo y exige calibrada ≥65%, mercado ≥58%, value ≥3% y cuota 1,10-2,10. La cuota se confirma en bet365.es. La V37 integra futuros de temporada Odds-API.io: todos los mercados season que devuelva la API, equipos y jugadores, consenso sin margen, mejor cuota española, guardado en seguimiento y liquidación por resultados. Sobre la V36 con la suite tipo BetPractice (perfiles, cuota real, PPP, rachas, explorador Market Analysis/NextGoal/Head2Head, backtesting, comunidad y alarmas generales) sobre la V35. Prueba OddsDirect por pasos con peticiones ligeras, timeout largo y diagnóstico del paso que falla. OddsDirect en modo prueba para contrastar cuotas Bet365 .com contra bet365.es antes de usarlas en picks. Cobertura real: escáner con todas las ligas activas que devuelva la API y partidos en 48 h, radar OddsPapi con relleno de catálogo hasta 9 ligas, conteo honesto de errores y extra desactivadas, StatsHub con guardado permanente cifrado, FootballOdds demo desactivado y ritmo mensual de créditos. Calculadora en directo con histórico de equipos, rangos de probabilidad y fiabilidad según el contexto. Scoremer como fuente de directo por enlace del partido para rellenar minuto, marcador, córners, tarjetas, rojas y tiros a puerta. Calculadora en directo con minuto, marcador, córners y tarjetas. Picks del día y alertas revisando todas las ligas activas. StatsHub MCP como fuente principal si lo conectas con OAuth (no hay API key que copiar; el panel guarda y renueva el token). Si no está conectado o falla, usa la web pública de StatsHub como respaldo, además de Sofascore/API-Football para confirmar alineaciones y bajas. Para que la conexión sobreviva a redeploys, usa disco persistente en Render o DB_PATH en una ruta persistente.</p></details></div>
 </section>
 </main>
 <nav class="bottom-nav">
@@ -8718,7 +8734,7 @@ async function loadStatus(test=0){
         return '<div class="line-detail"><b>StatsHub MCP</b><div>'+state+' · uso '+v.usage+'/'+v.cap+refresh+tools+(v.test?' · prueba: '+esc(v.test):'')+'</div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">'+button+'</div><div class="muted">Sin API key: OAuth una vez y el servidor renueva el token solo.</div></div>';
       }
       if(k==='oddsDirect'){
-        return '<div class="line-detail"><b>OddsDirect Bet365 .com</b><div>'+(v.configured?'<span class="ok">configurada</span>':'<span class="bad">sin clave</span>')+' · uso local '+v.usage+'/'+v.cap+(v.remainingReal!==null&&v.remainingReal!==undefined?' · <b>restantes reales '+v.remainingReal+'</b>':'')+(v.test?' · prueba: '+esc(v.test):'')+'</div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"><button class="ghost" id="oddsDirectBtn" onclick="loadOddsDirectSample()">Probar OddsDirect</button></div><div class="muted">V39: alimenta picks diarios y alertas con todos los mercados modelables, sin 1X2. Este botón enseña una muestra y el listado bruto por partido. Confirma la cuota en bet365.es. Clave en Render: ODDS_DIRECT_KEY.</div><div id="oddsDirectSample" style="margin-top:8px;overflow-wrap:anywhere"></div></div>';
+        return '<div class="line-detail"><b>OddsDirect Bet365 .com</b><div>'+(v.configured?'<span class="ok">configurada</span>':'<span class="bad">sin clave</span>')+' · uso local '+v.usage+'/'+v.cap+(v.remainingReal!==null&&v.remainingReal!==undefined?' · <b>restantes reales '+v.remainingReal+'</b>':'')+(v.test?' · prueba: '+esc(v.test):'')+'</div><div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px"><button class="ghost" id="oddsDirectBtn" onclick="loadOddsDirectSample()">Probar OddsDirect</button></div><div class="muted">V40: alimenta picks diarios y alertas con todos los mercados modelables, sin 1X2. Este botón enseña una muestra y el listado bruto por partido. Confirma la cuota en bet365.es. Clave en Render: ODDS_DIRECT_KEY.</div><div id="oddsDirectSample" style="margin-top:8px;overflow-wrap:anywhere"></div></div>';
       }
       if(k==='scoremer'){
         return '<div class="line-detail"><b>Scoremer directo</b><div><span class="ok">sin clave</span> · importador por URL match_live en Directo</div><div class="muted">No hay API pública: pega el enlace del partido y rellena la calculadora. Puede bloquear la IP del servidor; en ese caso abre Scoremer y copia los números.</div></div>';
@@ -8798,6 +8814,67 @@ function liveRemainingLambda(minute,current,expected,points,alpha,stateMult,minM
   pace=Math.max(minMult,Math.min(maxMult,pace));
   return Math.max(0,expected*(1-share)*pace*(stateMult||1));
 }
+
+function livePair(home,away){
+  const h=(home===null||home===undefined||home===''||!isFinite(home))?null:Math.max(0,Number(home));
+  const a=(away===null||away===undefined||away===''||!isFinite(away))?null:Math.max(0,Number(away));
+  if(h===null&&a===null)return null;
+  return {home:h??0,away:a??0,total:(h??0)+(a??0),complete:h!==null&&a!==null};
+}
+function liveMatchProfile(input,minute,shareElapsed){
+  const attacks=livePair(input.attacksHome,input.attacksAway);
+  const dangerous=livePair(input.dangerousAttacksHome,input.dangerousAttacksAway);
+  const shots=livePair(input.shotsHome,input.shotsAway);
+  const shotsOn=livePair(input.shotsOnTargetHome,input.shotsOnTargetAway);
+  const possession=livePair(input.possessionHome,input.possessionAway);
+  const elapsed=Math.max(0.08,Math.min(1,shareElapsed||minute/95));
+  const linearElapsed=Math.max(0.08,Math.min(1,minute/90));
+  const components=[];
+  const addComponent=(key,label,pair,expected,weight)=>{
+    if(!pair||pair.total<=0)return;
+    const ratio=Math.max(0.25,Math.min(2.2,(pair.total+2)/(expected+2)));
+    const balance=pair.complete&&pair.total>0?2*Math.min(pair.home,pair.away)/pair.total:0.65;
+    components.push({key,label,home:pair.home,away:pair.away,total:pair.total,per90:pair.total/Math.max(0.12,linearElapsed),ratio,balance,weight,homeShare:pair.total>0?pair.home/pair.total:0.5});
+  };
+  addComponent('dangerous','Ataques peligrosos',dangerous,88*elapsed,0.34);
+  addComponent('shotsOn','Tiros a puerta',shotsOn,8.6*elapsed,0.27);
+  addComponent('shots','Tiros',shots,25.5*elapsed,0.24);
+  addComponent('attacks','Ataques',attacks,215*linearElapsed,0.15);
+  if(!components.length&&!possession){
+    return {available:false,type:'sin-datos',label:'Sin ritmo manual',score:1,paceRatio:1,balance:null,confidence:'sin datos',goalMult:1,cornerMult:1,cardMult:1,components:[],homeThreatShare:null,possessionHome:null,possessionAway:null,dominanceLabel:''};
+  }
+  const weightSum=components.reduce((sum,x)=>sum+x.weight,0)||1;
+  const paceRatio=components.length?Math.exp(components.reduce((sum,x)=>sum+x.weight*Math.log(x.ratio),0)/weightSum):1;
+  let balance=components.length?components.reduce((sum,x)=>sum+x.weight*x.balance,0)/weightSum:null;
+  let possessionHome=null,possessionAway=null,possessionBalance=null;
+  if(possession&&possession.total>0){
+    possessionHome=100*possession.home/possession.total;
+    possessionAway=100-possessionHome;
+    possessionBalance=2*Math.min(possessionHome,possessionAway)/100;
+    balance=balance===null?possessionBalance:0.82*balance+0.18*possessionBalance;
+  }
+  const score=paceRatio*(0.78+0.22*(balance??0.7));
+  let type='normal',label='Normal';
+  if(components.length<2||minute<10){type='provisional';label='Normal provisional';}
+  else if(score<0.82){type='cerrado';label='Cerrado';}
+  else if(score>1.13){type='ida-vuelta';label='Ida y vuelta';}
+  const coverage=Math.min(1,components.length/3);
+  const reliability=Math.max(0.25,Math.min(1,minute/60))*coverage;
+  const confidence=(minute>=45&&components.length>=3)?'alta':(minute>=25&&components.length>=2)?'media':'baja';
+  const typeGoal=type==='cerrado'?-0.04:type==='ida-vuelta'?0.04:0;
+  const typeCorner=type==='cerrado'?-0.03:type==='ida-vuelta'?0.03:0;
+  const goalMult=Math.max(0.72,Math.min(1.32,1+reliability*(0.38*Math.log(paceRatio)+typeGoal)));
+  const cornerMult=Math.max(0.78,Math.min(1.25,1+reliability*(0.28*Math.log(paceRatio)+typeCorner)));
+  const cardMult=type==='cerrado'?1.06:type==='ida-vuelta'?0.98:1;
+  let homeThreatShare=null;
+  if(components.length){
+    homeThreatShare=components.reduce((sum,x)=>sum+x.weight*x.homeShare,0)/weightSum;
+    if(possessionHome!==null)homeThreatShare=0.88*homeThreatShare+0.12*(possessionHome/100);
+  }else if(possessionHome!==null){homeThreatShare=possessionHome/100;}
+  let dominanceLabel='';
+  if(homeThreatShare!==null&&Math.abs(homeThreatShare-0.5)>=0.16)dominanceLabel=homeThreatShare>0.5?'Dominio local':'Dominio visitante';
+  return {available:true,type,label,score,paceRatio,balance,confidence,reliability,goalMult,cornerMult,cardMult,components,homeThreatShare,possessionHome,possessionAway,dominanceLabel};
+}
 function liveProbabilities(input){
   const minute=parseLiveMinute(input.minute);
   const hg=Math.max(0,input.homeGoals||0),ag=Math.max(0,input.awayGoals||0);
@@ -8815,7 +8892,10 @@ function liveProbabilities(input){
   let goalState=1+late*(diff===0?0.07:diff===1?0.11:diff===2?-0.03:-0.16);
   goalState*=1+0.03*reds;
   let lambdaGoals=liveRemainingLambda(minute,hg+ag,expGoals,goalPoints,3.2,goalState,0.5,1.8);
-  if(isFinite(input.shotsOnTarget)&&input.shotsOnTarget!==null&&input.shotsOnTarget!==''){
+  const profile=liveMatchProfile(input,minute,liveShareElapsed(minute,goalPoints));
+  const hasManualShotsOn=(input.shotsOnTargetHome!==null&&input.shotsOnTargetHome!==undefined&&isFinite(input.shotsOnTargetHome))||(input.shotsOnTargetAway!==null&&input.shotsOnTargetAway!==undefined&&isFinite(input.shotsOnTargetAway));
+  if(profile.available)lambdaGoals*=profile.goalMult;
+  if(!hasManualShotsOn&&isFinite(input.shotsOnTarget)&&input.shotsOnTarget!==null&&input.shotsOnTarget!==''){
     const share=liveShareElapsed(minute,goalPoints);
     const sotMult=Math.max(0.75,Math.min(1.35,Math.sqrt((2+Math.max(0,input.shotsOnTarget))/(2+8.5*share))));
     lambdaGoals*=Math.pow(sotMult,0.6);
@@ -8828,7 +8908,7 @@ function liveProbabilities(input){
       const xgMult=Math.max(0.8,Math.min(1.25,Math.sqrt((0.35+xgTotal)/(0.35+expectedXg))));
       lambdaGoals*=Math.pow(xgMult,0.5);
     }
-    if(input.dangerousAttacksHome!==null&&input.dangerousAttacksHome!==undefined&&input.dangerousAttacksAway!==null&&input.dangerousAttacksAway!==undefined&&isFinite(input.dangerousAttacksHome)&&isFinite(input.dangerousAttacksAway)){
+    if(!profile.available&&input.dangerousAttacksHome!==null&&input.dangerousAttacksHome!==undefined&&input.dangerousAttacksAway!==null&&input.dangerousAttacksAway!==undefined&&isFinite(input.dangerousAttacksHome)&&isFinite(input.dangerousAttacksAway)){
       const daTotal=Math.max(0,input.dangerousAttacksHome)+Math.max(0,input.dangerousAttacksAway);
       const expectedDa=Math.max(5,80*shareElapsed);
       const daMult=Math.max(0.85,Math.min(1.18,Math.sqrt((20+daTotal)/(20+expectedDa))));
@@ -8837,7 +8917,8 @@ function liveProbabilities(input){
   }
   let cornerState=1+late*(diff===0?0.04:diff===1?0.12:diff===2?0.02:-0.08);
   cornerState*=Math.pow(0.94,reds);
-  const lambdaCorners=liveRemainingLambda(minute,hc+ac,expCorners,cornerPoints,5,cornerState,0.5,1.8);
+  let lambdaCorners=liveRemainingLambda(minute,hc+ac,expCorners,cornerPoints,5,cornerState,0.5,1.8);
+  if(profile.available)lambdaCorners*=profile.cornerMult;
   let cardState=1+late*(diff===0?0.10:diff===1?0.12:diff===2?0.04:0.02);
   cardState*=Math.pow(1.08,reds);
   let lambdaCards=liveRemainingLambda(minute,hCards+aCards,expCards,cardPoints,4,cardState,0.5,1.55);
@@ -8846,6 +8927,7 @@ function liveProbabilities(input){
     const foulMult=Math.max(0.8,Math.min(1.3,Math.sqrt((6+Math.max(0,input.fouls))/(6+24*share))));
     lambdaCards*=Math.pow(foulMult,0.7);
   }
+  if(profile.available)lambdaCards*=profile.cardMult;
   const hasHistoricalShare=input.homeGoalShare!==null&&input.homeGoalShare!==undefined&&isFinite(input.homeGoalShare);
   let homeShare=hasHistoricalShare?input.homeGoalShare:0.54;
   if(hg<ag)homeShare+=(hasHistoricalShare?0.03:0.06)*late;
@@ -8857,7 +8939,10 @@ function liveProbabilities(input){
     const xgTotal=Math.max(0,input.xgHome)+Math.max(0,input.xgAway);
     if(xgTotal>=0.3)homeShare=0.7*homeShare+0.3*(Math.max(0,input.xgHome)/xgTotal);
   }
-  if(input.dangerousAttacksHome!==null&&input.dangerousAttacksHome!==undefined&&input.dangerousAttacksAway!==null&&input.dangerousAttacksAway!==undefined&&isFinite(input.dangerousAttacksHome)&&isFinite(input.dangerousAttacksAway)){
+  if(profile.available&&profile.homeThreatShare!==null){
+    const threatWeight=0.18+0.24*(profile.reliability||0.4);
+    homeShare=(1-threatWeight)*homeShare+threatWeight*profile.homeThreatShare;
+  }else if(input.dangerousAttacksHome!==null&&input.dangerousAttacksHome!==undefined&&input.dangerousAttacksAway!==null&&input.dangerousAttacksAway!==undefined&&isFinite(input.dangerousAttacksHome)&&isFinite(input.dangerousAttacksAway)){
     const daTotal=Math.max(0,input.dangerousAttacksHome)+Math.max(0,input.dangerousAttacksAway);
     if(daTotal>=10)homeShare=0.85*homeShare+0.15*(Math.max(0,input.dangerousAttacksHome)/daTotal);
   }
@@ -8882,7 +8967,7 @@ function liveProbabilities(input){
     pGoal,pGoal2:poissonOver(lambdaGoals,1.5),pNoGoal:Math.exp(-lambdaGoals),
     pCorner,pCorner2:poissonOver(lambdaCorners,1.5),pCorner3:poissonOver(lambdaCorners,2.5),
     pCard,pCard2:poissonOver(lambdaCards,1.5),pCard3:poissonOver(lambdaCards,2.5),
-    nextHome:pGoal*homeShare,nextAway:pGoal*(1-homeShare),homeShare,btts,homeWin,draw,awayWin};
+    nextHome:pGoal*homeShare,nextAway:pGoal*(1-homeShare),homeShare,btts,homeWin,draw,awayWin,profile};
 }
 function liveFairOdds(p){return p>0.001?fmtOdds(1/p):'—';}
 function liveResultCard(title,mainLabel,p,lines,lambda,rangeText=''){
@@ -8912,9 +8997,13 @@ function calculateLive(){
     expectedGoals:liveNum('liveCalcExpGoals')||2.6,expectedCorners:liveNum('liveCalcExpCorners')||10,
     expectedCards:liveNum('liveCalcExpCards')||4.2,
     shotsOnTarget:liveNum('liveCalcShotsOn'),fouls:liveNum('liveCalcFouls'),
+    attacksHome:liveNum('liveCalcHomeAttacks')??sig('attacksHome'),attacksAway:liveNum('liveCalcAwayAttacks')??sig('attacksAway'),
+    shotsHome:liveNum('liveCalcHomeShots')??sig('shotsHome'),shotsAway:liveNum('liveCalcAwayShots')??sig('shotsAway'),
+    shotsOnTargetHome:liveNum('liveCalcHomeShotsOn')??sig('shotsOnTargetHome'),shotsOnTargetAway:liveNum('liveCalcAwayShotsOn')??sig('shotsOnTargetAway'),
+    possessionHome:liveNum('liveCalcHomePossession')??sig('possessionHome'),possessionAway:liveNum('liveCalcAwayPossession')??sig('possessionAway'),
     homeGoalShare:(liveContext&&liveContext.homeGoalShare!==null&&liveContext.homeGoalShare!==undefined&&isFinite(liveContext.homeGoalShare))?liveContext.homeGoalShare:undefined,
     xgHome:sig('xgHome'),xgAway:sig('xgAway'),
-    dangerousAttacksHome:sig('dangerousAttacksHome'),dangerousAttacksAway:sig('dangerousAttacksAway')
+    dangerousAttacksHome:liveNum('liveCalcHomeDangerous')??sig('dangerousAttacksHome'),dangerousAttacksAway:liveNum('liveCalcAwayDangerous')??sig('dangerousAttacksAway')
   };
   const r=liveProbabilities(baseInput);
   const conf=(liveContext&&isFinite(liveContext.confidence))?liveContext.confidence:0.35;
@@ -8936,7 +9025,20 @@ function calculateLive(){
   const range=(a,b)=>pctFmt(Math.min(a,b),0)+'-'+pctFmt(Math.max(a,b),0);
   const confLabel=conf<0.5?'baja':conf<0.68?'media':'media-alta';
   const g=r.totalGoals,c=r.totalCorners,k=r.totalCards;
-  out.innerHTML='<div class="summary-bar"><span class="pill green">Min '+r.minute+'</span><span class="pill">Marcador total '+g+' goles</span><span class="pill">Córners '+c+'</span><span class="pill">Tarjetas '+k+'</span><span class="pill">Quedan ~'+Math.round(r.remainingMinutes)+' min</span><span class="pill">Fiabilidad '+confLabel+'</span></div>'
+  const prof=r.profile||{};
+  const signedPct=v=>((v>=0?'+':'')+(v*100).toFixed(0)+'%');
+  const profilePill=prof.available?'<span class="pill green">Tipo: '+esc(prof.label)+(prof.dominanceLabel?' · '+esc(prof.dominanceLabel):'')+'</span>':'<span class="pill">Tipo: sin ritmo manual</span>';
+  const profileHtml=prof.available
+    ? '<div class="line-detail"><b>Partido '+esc(prof.label.toLowerCase())+'</b> · índice de ritmo '+prof.score.toFixed(2)+' · confianza '+esc(prof.confidence)
+      +(prof.balance!==null&&prof.balance!==undefined?' · equilibrio entre equipos '+pctFmt(prof.balance,0):'')
+      +(prof.possessionHome!==null&&prof.possessionHome!==undefined?' · posesión '+prof.possessionHome.toFixed(0)+'% - '+prof.possessionAway.toFixed(0)+'%':'')
+      +'<br><span class="muted">'
+      +(prof.components.length?prof.components.map(x=>esc(x.label)+' '+x.home+'-'+x.away+' ('+x.per90.toFixed(x.key==='attacks'||x.key==='dangerous'?0:1)+' por 90)').join(' · '):'Solo posesión: no basta para clasificar el ritmo, se usa para el reparto local/visitante.')
+      +'</span><br>Ajuste aplicado: gol '+signedPct(prof.goalMult-1)+' · córners '+signedPct(prof.cornerMult-1)+' · tarjetas '+signedPct(prof.cardMult-1)
+      +(prof.homeThreatShare!==null&&prof.homeThreatShare!==undefined?' · amenaza local '+pctFmt(prof.homeThreatShare,0)+' / visitante '+pctFmt(1-prof.homeThreatShare,0):'')
+      +'</div>'
+    : '<div class="line-detail"><b>Tipo de partido sin clasificar.</b> <span class="muted">Pon ataques, ataques peligrosos, tiros, tiros a puerta y posesión por equipo para que decida si es cerrado, normal o ida y vuelta.</span></div>';
+  out.innerHTML='<div class="summary-bar"><span class="pill green">Min '+r.minute+'</span>'+profilePill+'<span class="pill">Marcador total '+g+' goles</span><span class="pill">Córners '+c+'</span><span class="pill">Tarjetas '+k+'</span><span class="pill">Quedan ~'+Math.round(r.remainingMinutes)+' min</span><span class="pill">Fiabilidad '+confLabel+'</span></div>'+profileHtml
     +'<div class="live-result-grid">'
     +liveResultCard('⚽ Otro gol','Over '+(g+0.5)+' goles',r.pGoal,[['2 goles más · Over '+(g+1.5),r.pGoal2],['Sin más goles · Under '+(g+0.5),r.pNoGoal]],r.lambdaGoals,range(low.pGoal,high.pGoal))
     +liveResultCard('🚩 Otro córner','Over '+(c+0.5)+' córners',r.pCorner,[['2 córners más · Over '+(c+1.5),r.pCorner2],['3 córners más · Over '+(c+2.5),r.pCorner3]],r.lambdaCorners,range(low.pCorner,high.pCorner))
@@ -8994,6 +9096,7 @@ function resetLiveCalc(){
   set('liveCalcMinute','');set('liveCalcHomeGoals',0);set('liveCalcAwayGoals',0);
   set('liveCalcHomeCorners',0);set('liveCalcAwayCorners',0);set('liveCalcHomeCards',0);set('liveCalcAwayCards',0);
   set('liveCalcHomeReds',0);set('liveCalcAwayReds',0);set('liveCalcShotsOn','');set('liveCalcFouls','');
+  ['liveCalcHomeAttacks','liveCalcAwayAttacks','liveCalcHomeDangerous','liveCalcAwayDangerous','liveCalcHomeShots','liveCalcAwayShots','liveCalcHomeShotsOn','liveCalcAwayShotsOn','liveCalcHomePossession','liveCalcAwayPossession'].forEach(id=>set(id,''));
   set('liveCalcHomeTeam','');set('liveCalcAwayTeam','');set('liveCalcLeague','');
   set('liveCalcExpGoals','2.60');set('liveCalcExpCorners','10');set('liveCalcExpCards','4.2');
   liveContext=null;liveMatchSignals=null;
@@ -9020,8 +9123,15 @@ async function importScoremer(){
     set('liveCalcHomeCards',d.homeCards??0);set('liveCalcAwayCards',d.awayCards??0);
     set('liveCalcHomeReds',d.homeReds??0);set('liveCalcAwayReds',d.awayReds??0);
     set('liveCalcShotsOn',d.shotsOnTarget??'');set('liveCalcFouls','');
+    set('liveCalcHomeAttacks',d.attacksHome??'');set('liveCalcAwayAttacks',d.attacksAway??'');
+    set('liveCalcHomeDangerous',d.dangerousAttacksHome??'');set('liveCalcAwayDangerous',d.dangerousAttacksAway??'');
+    const homeShots=(d.homeShotsOnTarget!==null&&d.homeShotsOnTarget!==undefined)||(d.homeShotsOffTarget!==null&&d.homeShotsOffTarget!==undefined)?(d.homeShotsOnTarget||0)+(d.homeShotsOffTarget||0):'';
+    const awayShots=(d.awayShotsOnTarget!==null&&d.awayShotsOnTarget!==undefined)||(d.awayShotsOffTarget!==null&&d.awayShotsOffTarget!==undefined)?(d.awayShotsOnTarget||0)+(d.awayShotsOffTarget||0):'';
+    set('liveCalcHomeShots',homeShots);set('liveCalcAwayShots',awayShots);
+    set('liveCalcHomeShotsOn',d.homeShotsOnTarget??'');set('liveCalcAwayShotsOn',d.awayShotsOnTarget??'');
+    set('liveCalcHomePossession',d.possessionHome??'');set('liveCalcAwayPossession',d.possessionAway??'');
     set('liveCalcHomeTeam',d.home||'');set('liveCalcAwayTeam',d.away||'');
-    liveMatchSignals={xgHome:d.xgHome,xgAway:d.xgAway,dangerousAttacksHome:d.dangerousAttacksHome,dangerousAttacksAway:d.dangerousAttacksAway};
+    liveMatchSignals={xgHome:d.xgHome,xgAway:d.xgAway,dangerousAttacksHome:d.dangerousAttacksHome,dangerousAttacksAway:d.dangerousAttacksAway,attacksHome:d.attacksHome,attacksAway:d.attacksAway,shotsHome:homeShots==='' ? undefined:homeShots,shotsAway:awayShots==='' ? undefined:awayShots,shotsOnTargetHome:d.homeShotsOnTarget,shotsOnTargetAway:d.awayShotsOnTarget,possessionHome:d.possessionHome,possessionAway:d.possessionAway};
     if(label){
       let extra='';
       if(d.dangerousAttacksHome!==null&&d.dangerousAttacksHome!==undefined)extra+=' · ataques peligrosos '+d.dangerousAttacksHome+'-'+d.dangerousAttacksAway;
@@ -9053,6 +9163,7 @@ async function useLiveFixture(index){
   set('liveCalcHomeCards',0);set('liveCalcAwayCards',0);
   set('liveCalcHomeReds',0);set('liveCalcAwayReds',0);
   set('liveCalcShotsOn','');set('liveCalcFouls','');
+  ['liveCalcHomeAttacks','liveCalcAwayAttacks','liveCalcHomeDangerous','liveCalcAwayDangerous','liveCalcHomeShots','liveCalcAwayShots','liveCalcHomeShotsOn','liveCalcAwayShotsOn','liveCalcHomePossession','liveCalcAwayPossession'].forEach(id=>set(id,''));
   const label=document.getElementById('liveCalcMatch');
   set('liveCalcHomeTeam',t.home?.name||'');set('liveCalcAwayTeam',t.away?.name||'');set('liveCalcLeague',l.name||'');
   liveMatchSignals=null;
@@ -9073,6 +9184,9 @@ async function useLiveFixture(index){
         set('liveCalcHomeReds',a['Red Cards']||0);set('liveCalcAwayReds',b['Red Cards']||0);
         set('liveCalcShotsOn',(a['Shots on Goal']||0)+(b['Shots on Goal']||0));
         set('liveCalcFouls',(a['Fouls']||0)+(b['Fouls']||0));
+        set('liveCalcHomeShots',a['Total Shots']??'');set('liveCalcAwayShots',b['Total Shots']??'');
+        set('liveCalcHomeShotsOn',a['Shots on Goal']??'');set('liveCalcAwayShotsOn',b['Shots on Goal']??'');
+        set('liveCalcHomePossession',a['Ball Possession']??'');set('liveCalcAwayPossession',b['Ball Possession']??'');
         if(label)label.textContent=(t.home?.name||'Local')+' - '+(t.away?.name||'Visitante')+' · datos cargados de la fuente.';
         calculateLive();
       }
@@ -10142,7 +10256,7 @@ function renderDailyLoading(text){
 function loadStoredDailyPicks(){
   try{
     const data=JSON.parse(localStorage.getItem('dailyPicksV12')||'null');
-    return data&&data.version>=39?data:null;
+    return data&&data.version>=40?data:null;
   }catch(e){return null;}
 }
 
@@ -10189,7 +10303,7 @@ async function generateDailyPicks(auto=false){
     const radarPicks=[];
     const providerInfo=await fetchExternalDailyPicks(radarPicks);
     const topPicks=selectTopDailyPicks(radarPicks);
-    const data={version:39,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:(providerInfo&&providerInfo.oddsDirect?providerInfo.oddsDirect.fixturesChecked||0:0),scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(radarPicks,topPicks)};
+    const data={version:40,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:(providerInfo&&providerInfo.oddsDirect?providerInfo.oddsDirect.fixturesChecked||0:0),scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(radarPicks,topPicks)};
     registerDailyPicks(data.picks);
     localStorage.setItem('dailyPicksV12',JSON.stringify(data));renderDailyPicks(data);return;
   }
@@ -10211,7 +10325,7 @@ async function generateDailyPicks(auto=false){
   }
   lastMeta='Picks que pasan filtro · sin 1X2 · calibrada ≥65% · '+checked+' partidos a fondo';
   renderOdds(lastAnalysed,lastMeta);
-  const topPicks=selectTopDailyPicks(allPicks);const data={version:39,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:checked+(providerInfo&&providerInfo.oddsDirect?providerInfo.oddsDirect.fixturesChecked||0:0),scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(allPicks,topPicks)};
+  const topPicks=selectTopDailyPicks(allPicks);const data={version:40,date:madridDateKey(Date.now()),generatedAt:new Date().toISOString(),checked:checked+(providerInfo&&providerInfo.oddsDirect?providerInfo.oddsDirect.fixturesChecked||0:0),scannedLeagues:lastScanStats?lastScanStats.leagues:0,scannedEvents:analysed.length,scanStats:lastScanStats,provider:providerInfo,picks:topPicks,watch:selectWatchDailyPicks(allPicks,topPicks)};
   [...data.picks,...(data.watch||[])].forEach(p=>{if(p.strongModel)delete p.strongModel.matrix;});
   registerDailyPicks(data.picks);
   localStorage.setItem('dailyPicksV12',JSON.stringify(data));
@@ -10224,9 +10338,9 @@ async function generateDailyPicks(auto=false){
 function autoDailyOnOpen(){
   const today=madridDateKey(Date.now());
   const stored=loadStoredDailyPicks();
-  if(stored&&stored.date===today&&stored.version>=39)return;
-  if(localStorage.getItem('dailyAutoAttemptV39')===today)return;
-  localStorage.setItem('dailyAutoAttemptV39',today);
+  if(stored&&stored.date===today&&stored.version>=40)return;
+  if(localStorage.getItem('dailyAutoAttemptV40')===today)return;
+  localStorage.setItem('dailyAutoAttemptV40',today);
   setTimeout(()=>generateDailyPicks(true),900);
 }
 function renderOdds(analysed,meta){
